@@ -17,7 +17,7 @@
 ## 出す前
 
 ```
-python kit.py check "できた物.prproj::名前" --rough "粗編.prproj::名前" "書き出し.mp4"
+python kit.py check "できた物.prproj::名前" "書き出し.mp4" --rough "粗編.prproj::名前"
 ```
 
 - 「見直す」は間違いとは限らない。直すか、残す理由を1行書く。

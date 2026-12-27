@@ -7,7 +7,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import ae_read, measure, pr_read, rules, store
+from . import ae_read, measure, pr_read, roles, rules, store
 
 AUTOSAVE = re.compile(r"auto-?save|自動保存", re.I)
 SKIP = {"node_modules", ".git", ".venv", "__pycache__", "Adobe Premiere Pro Video Previews", "Adobe Premiere Pro Audio Previews"}
@@ -32,7 +32,7 @@ def find(folders: list[str]) -> list[dict]:
     for folder in folders:
         root = Path(folder).expanduser()
         if not root.is_dir():
-            raise SystemExit(f"フォルダがありません：{folder}")
+            raise SystemExit(f"フォルダがありません：{folder}\n外付けやクラウドのドライブなら、つながっているかを本人に聞いてください。")
         for d, subs, files in os.walk(root):
             subs[:] = sorted(x for x in subs if x not in SKIP)
             for f in sorted(files):
@@ -57,6 +57,14 @@ def versions(prproj: str) -> list[Path]:
     return sorted(out, key=lambda f: f.stat().st_mtime)
 
 
+def first_whole(rows: list[tuple]) -> tuple | None:
+    """本編が最後までつながった最初の版。（本数, 秒, …）を古い順に受け取り、中身は見ずに長さだけで選ぶ。"""
+    if not rows or not rows[-1][1]:
+        return None
+    pick = next(r for r in rows if abs(r[1] / rows[-1][1] - 1) <= 0.1)
+    return pick if pick[:2] != rows[-1][:2] else None
+
+
 def split(ref: str) -> tuple[str, str]:
     """「ファイル::シーケンス名」を分ける。"""
     path, _, seq = ref.partition("::")
@@ -69,11 +77,35 @@ def split(ref: str) -> tuple[str, str]:
     return str(p), seq
 
 
-def add(name: str, final: list[str], rough: str, ae: list[str], genre: str, exam: bool) -> dict:
+def _prints(seq: dict) -> set[tuple]:
+    return {(c["name"], c["in"], c["e"] - c["s"]) for _, c in roles.pictures(seq)}
+
+
+def refuse_overlap(name: str, exam: bool, seqs: list[dict]) -> None:
+    """学習と試験に同じ編集が入っていたら止める。別名の保存や自動保存でも、カットの半分以上が同じなら同じ物とみなす。"""
+    mine = [p for p in map(_prints, seqs) if p]
+    for other, job in store.projects().items():
+        if other == name or bool(job.get("exam")) == exam:
+            continue
+        where = store.home() / ("tables" if exam else "exam") / other
+        for f in sorted(where.glob("*.json")):
+            if f.name != "rough.json" and not f.name.startswith(("final_", "answer")):
+                continue
+            theirs = _prints(store.load(f))
+            if theirs and any(len(p & theirs) * 2 >= min(len(p), len(theirs)) for p in mine):
+                raise SystemExit(f"「{name}」と「{other}」は、カットの半分以上が同じです。学習と試験に同じ編集を使うと、答えを見た試験になります。")
+
+
+def add(name: str, final: list[str], rough: str, ae: list[str], genre: str, exam: bool, finish_only: bool = False) -> dict:
     """案件を1つ足す。元のファイルは読むだけで、触らない。"""
-    name, jobs = store.safe_name(name), store.projects()
+    label, jobs = name.strip(), store.projects()
+    name = store.find(label, jobs) or store.safe_name(label)
+    if name in jobs and jobs[name].get("label", name) != label:
+        raise SystemExit(f"「{label}」は、もうある案件「{jobs[name].get('label', name)}」と同じ置き場になります。別の名前にしてください。")
     if not final and not ae:
         raise SystemExit("--final（完成版の .prproj）か --ae（.aep）を、1つは指定してください。")
+    if finish_only and not (rough and final):
+        raise SystemExit("--finish-only（人からもらった粗編を仕上げた案件）には、--final と --rough の両方が要ります。")
     if exam and not (rough and len(final) == 1):
         raise SystemExit("試験には、粗編（--rough）と完成版（--final）が1つずつ要ります。")
     if name in jobs and bool(jobs[name].get("exam")) != exam:
@@ -84,6 +116,7 @@ def add(name: str, final: list[str], rough: str, ae: list[str], genre: str, exam
     same = [n for n, j in jobs.items() if n != name and bool(j.get("exam")) != exam and set(j["files"]) & {split(r)[0] for r in final}]
     if same:
         raise SystemExit(f"同じファイルを「{same[0]}」でも使っています。学習と試験に同じ物を使うと、答えを見た試験になります。")
+    refuse_overlap(name, exam, seqs + ([base] if base else []))
     where = store.home() / ("exam" if exam else "tables") / name
     if exam:
         store.save(where / "rough.json", base)
@@ -95,12 +128,13 @@ def add(name: str, final: list[str], rough: str, ae: list[str], genre: str, exam
             store.save(where / "rough.json", base)
         for i, d in enumerate(docs):
             store.save(where / f"ae_{i + 1}.json", d)
-        parts = [measure.premiere(s) for s in seqs] + [measure.after_effects(d) for d in docs]
+        parts = [measure.own_part(measure.premiere(s), base) if finish_only else measure.premiere(s) for s in seqs]
+        parts += [measure.after_effects(d) for d in docs]
         if base:
             parts.append(measure.finishing(base, seqs[0]))
-        store.save(where / "measures.json", {"metrics": measure.merge(parts), "names": measure.names_used(seqs, docs)})
+        store.save(where / "measures.json", {"metrics": measure.merge(parts), "names": measure.names_used(seqs, docs, base if finish_only else None)})
     files = [split(r)[0] for r in final] + ([split(rough)[0]] if rough else []) + [split(a)[0] for a in ae]
-    jobs[name] = {"files": files, "genre": genre, "exam": exam, "rough": bool(rough), "final": len(final), "ae": len(ae)}
+    jobs[name] = {"label": label, "finish_only": finish_only, "files": files, "genre": genre, "exam": exam, "rough": bool(rough), "final": len(final), "ae": len(ae)}
     store.save_projects(jobs)
     return {"name": name, "seqs": seqs, "rough": base, "ae": docs}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
@@ -37,10 +38,16 @@ def write(path: Path, text: str) -> None:
 
 def safe_name(name: str) -> str:
     """案件の名前を、フォルダ名に使える形にする。"""
-    out = re.sub(r'[\\/:*?"<>|\s]+', "_", name).strip("._")
+    out = re.sub(r'[\\/:*?"<>|\s]+', "_", unicodedata.normalize("NFC", name)).strip("._")
     if not out:
         raise SystemExit("案件の名前が空です。")
     return out
+
+
+def find(name: str, jobs: dict) -> str | None:
+    """同じ置き場になる案件の、登録した名前。大文字と小文字は、Mac と Windows では同じフォルダになる。"""
+    want = safe_name(name).casefold()
+    return next((n for n in jobs if n.casefold() == want), None)
 
 
 def projects() -> dict:

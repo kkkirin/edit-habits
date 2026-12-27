@@ -4,7 +4,7 @@ my/
 *.aep
 *.mp4
 *.mov
-.venv/
+.venv
 __pycache__/
 *.py[cod]
 .DS_Store

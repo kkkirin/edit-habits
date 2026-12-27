@@ -14,6 +14,7 @@ METRICS: dict[str, tuple[str, str, str, str]] = {
     "shot_sec": ("cut", "dist", "1カットの長さ", "秒"),
     "pic_transition": ("cut", "rate", "絵と絵のつなぎに、ディゾルブなどを使う割合", ""),
     "video_move": ("motion", "rate", "動画の素材に、位置・大きさの動きを付ける割合", ""),
+    "nest_move": ("motion", "rate", "入れ子（マルチカメラを含む）に、位置・大きさの動きを付ける割合", ""),
     "still_move": ("motion", "rate", "写真などの止まった絵に、動きを付ける割合", ""),
     "still_zoom_speed": ("motion", "dist", "止まった絵の寄り引きの速さ（毎秒）", "％"),
     "speed_change": ("cut", "rate", "絵の速度を変える割合", ""),
@@ -23,12 +24,13 @@ METRICS: dict[str, tuple[str, str, str, str]] = {
     "text_fade": ("text", "rate", "文字を、溶かして出すか消す割合", ""),
     "text_small_gap": ("text", "rate", "文字と文字の間が1〜6コマだけ空く割合", ""),
     "fonts": ("text", "dist", "1本で使う書体の数", "種類"),
-    "keep_length": ("finish", "rate", "粗編のカットの長さを、そのまま残す割合", ""),
+    "keep_length": ("finish", "rate", "粗編のカットを消さず、長さもそのまま残す割合", ""),
+    "keep_part": ("finish", "rate", "粗編のカットを消さず、素材の使う所もそのまま残す割合", ""),
     "add_zoom": ("finish", "rate", "粗編の絵に、動きを足す割合", ""),
     "add_transition": ("finish", "rate", "粗編の切れ目に、つなぎを足す割合", ""),
-    "add_picture": ("finish", "rate", "粗編に無い絵を足す割合（粗編の絵の本数に対して）", ""),
+    "add_picture": ("finish", "dist", "粗編に無い絵を足す数（1分あたり）", "本"),
     "change_frame": ("finish", "rate", "粗編の位置・大きさを、動かさずに変える割合", ""),
-    "add_text": ("finish", "rate", "文字を足す割合（粗編の文字の枚数に対して）", ""),
+    "add_text": ("finish", "dist", "粗編に無い文字を足す数（1分あたり）", "枚"),
     "ae_opacity_linear": ("ae", "rate", "AEの不透明度を、緩急なし（リニア）で動かす割合", ""),
     "ae_ease_in": ("ae", "dist", "AEの動きの止まり側の影響", "％"),
     "ae_ease_out": ("ae", "dist", "AEの動きの出だし側の影響", "％"),
@@ -50,8 +52,9 @@ def dist(values: list) -> dict:
     return {"values": [round(v, 2) for v in values][:3000]}
 
 
-def _fades(c: dict, cuts: set[int]) -> bool:
-    return bool(roles.moving_keys(roles.opacity(c))) or c["s"] in cuts or c["e"] in cuts
+def _fades(c: dict, tr: list[dict]) -> bool:
+    """不透明度の動きか、同じ段でこの文字の頭か尻に付いたつなぎがあるか。"""
+    return bool(roles.moving_keys(roles.opacity(c))) or any(c["s"] in (x["s"], x["cut"]) or c["e"] in (x["e"], x["cut"]) for x in tr)
 
 
 def premiere(seq: dict) -> dict:
@@ -71,6 +74,9 @@ def premiere(seq: dict) -> dict:
     if video:
         out["video_move"] = rate([at(c) for c in video if roles.moves(c)], len(video))
         out["speed_change"] = rate([at(c) for c in video if c.get("speed", 1) != 1], len(video))
+    nest = [c for c in pics if c["kind"] == "nest"]
+    if nest:
+        out["nest_move"] = rate([at(c) for c in nest if roles.moves(c)], len(nest))
     if still:
         out["still_move"] = rate([at(c) for c in still if roles.moves(c)], len(still))
         zoom = []
@@ -85,12 +91,13 @@ def premiere(seq: dict) -> dict:
     if voice:
         out["voice_speed"] = rate([at(c) for c in voice if abs(c.get("speed", 1) - 1) > 0.02], len(voice))
     if text and seq["sec"] >= 5:
-        cuts = {x[k] for _, x in roles.transitions(seq) for k in ("s", "e")}
         out["text_per_min"] = dist([len(text) / (seq["sec"] / 60)])
         out["text_sec"] = dist([(c["e"] - c["s"]) / fps for c in text])
         real = [c for c in text if c["kind"] != "caption"]
         if real:
-            out["text_fade"] = rate([at(c) for c in real if _fades(c, cuts)], len(real))
+            tr = {t["i"]: t.get("tr", []) for t in seq["V"]}
+            faded = [c for i, c in roles.live(seq) if roles.is_text(c) and _fades(c, tr[i])]
+            out["text_fade"] = rate([at(c) for c in faded], len(real))
         pairs = [(x, y) for x, y in zip(text, text[1:]) if y["s"] >= x["e"]]
         if pairs:
             out["text_small_gap"] = rate([at(x) for x, y in pairs if 1 <= y["s"] - x["e"] <= 6], len(pairs))
@@ -102,22 +109,34 @@ def premiere(seq: dict) -> dict:
 
 def finishing(rough: dict, final: dict) -> dict:
     d, fps, out = _diff.compare(rough, final), rough["fps"], {}
-    by = Counter(o["op"] for o in d["ops"])
 
-    def ex(op: str) -> list[str]:
-        return [f"{final['name']} 粗編{roles.tc(o['at'], fps)} {o['what'][:30]}" for o in d["ops"] if o["op"] == op]
+    def ex(op: str) -> list[dict]:
+        return [o for o in d["ops"] if o["op"] == op]
+
+    def at(rows: list[dict]) -> list[str]:
+        return [f"{final['name']} 粗編{roles.tc(o['at'], fps)} {o['what'][:30]}" for o in rows]
+
+    def touched(op: str) -> list[str]:
+        """手を入れた粗編の絵。新しく足した絵は入れず、1つの絵を割った物は1つに数える。"""
+        return at(list({o["of"]: o for o in ex(op) if o["of"] is not None}.values()))
 
     if d["pictures"]:
-        out["keep_length"] = {"n": d["same"], "d": d["pictures"], "ex": []}
-        out["add_zoom"] = rate(ex("zoom"), max(d["pictures"], by["zoom"]))
-        out["change_frame"] = rate(ex("transform"), d["pictures"])
-        base = len(roles.pictures(rough))
-        out["add_picture"] = rate(ex("insert"), base)
-        out["add_transition"] = rate(ex("transition"), max(by["transition"], len(roles.shots(rough)) - 1, 1))
-    words = len(roles.words(rough))
-    if words:
-        out["add_text"] = rate(ex("text_add"), words)
+        out["keep_length"] = {"n": d["same_length"], "d": d["pictures"], "ex": []}
+        out["keep_part"] = {"n": d["same_part"], "d": d["pictures"], "ex": []}
+        out["add_zoom"] = rate(touched("zoom"), d["pictures"])
+        out["change_frame"] = rate(touched("transform"), d["pictures"])
+        added = ex("transition")
+        out["add_transition"] = rate(at(added), max(len(added), len(roles.shots(rough)) - 1, 1))
+    if final["sec"] >= 5:
+        out["add_picture"] = dist([len(ex("insert")) / (final["sec"] / 60)])
+        out["add_text"] = dist([len(ex("text_add")) / (final["sec"] / 60)])
     return out
+
+
+def own_part(found: dict, rough: dict) -> dict:
+    """人からもらった粗編を仕上げた案件で、本人の癖として数えてよい物だけを残す。
+    カット・動き・音は粗編の人の物かもしれないので外す。文字は、粗編に1枚も無かった時だけ残す。"""
+    return {k: v for k, v in found.items() if METRICS[k][0] == "text" and not roles.words(rough)}
 
 
 def after_effects(doc: dict) -> dict:
@@ -177,8 +196,8 @@ def after_effects(doc: dict) -> dict:
     return out
 
 
-def names_used(seqs: list[dict], docs: list[dict]) -> dict:
-    """よく使う書体・エフェクト・重ね方。数ではなく、名前の一覧。"""
+def names_used(seqs: list[dict], docs: list[dict], given: dict | None = None) -> dict:
+    """よく使う書体・エフェクト・重ね方。数ではなく、名前の一覧。given は、人からもらった粗編（元からある物を外す）。"""
     fonts, fx, blend = Counter(), Counter(), Counter()
     for s in seqs:
         for _, c in roles.live(s):
@@ -194,6 +213,11 @@ def names_used(seqs: list[dict], docs: list[dict]) -> dict:
                 fx.update("AE:" + (e["n"] or e["m"] or "?") for e in layer.get("fx", []))
                 if layer.get("blend"):
                     blend["AE:" + layer["blend"]] += 1
+    if given:
+        theirs = names_used([given], [])
+        for count, key in ((fonts, "fonts"), (fx, "effects"), (blend, "blend")):
+            for n, _ in theirs[key]:
+                count.pop(n, None)
     return {"fonts": fonts.most_common(12), "effects": fx.most_common(20), "blend": blend.most_common(8)}
 
 

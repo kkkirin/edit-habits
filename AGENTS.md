@@ -35,16 +35,19 @@ python kit.py doctor
 3. 使う案件を選ぶ。**目安は学習に4〜8案件、試験に1案件**。同じ種類の仕事（企業・番組・MVなど）が3つ以上そろうと、数が安定する。
 4. 1案件ずつ、完成版と粗編を決める。
    - `python kit.py seqs "x.prproj"`：シーケンスの一覧。名前の日付や「コピー」で、版の並びが分かる。
-   - `python kit.py versions "x.prproj"`：自動保存を古い順に。粗編のファイルが無い時は、**本編が最後までつながった最初の版**を粗編とみなす。空に近い版は粗編ではない。
+   - `python kit.py versions "x.prproj::シーケンス名"`：自動保存を古い順に並べ、粗編の候補を1つ出す（シーケンス名を省くと、一番大きい物を追う）。粗編のファイルが無い時は、**本編が最後までつながった最初の版**を粗編とみなす。空に近い版は粗編ではない。
    - `python kit.py show "x.prproj::シーケンス名"`：中身を1クリップ1行で見る。
-   - だれが割ったカットかを確かめる。人からもらった粗編なら、カットの長さは本人の癖ではない（仕上げの癖だけを使う）。
+   - だれが割ったカットかを確かめる。人からもらった粗編なら、カットの長さは本人の癖ではない。`add` に `--finish-only` を付ける（仕上げの癖だけを数える）。
 5. 足す。
 
 ```
 python kit.py add 案件名 --final "完成.prproj::本編_v5" --rough "完成.prproj::本編_粗" --ae "題.aep" --genre 企業
 ```
 
-**先に、試験に使う1案件を決めて取り分ける**（4を見る）。学習に使った案件は、試験に使えない。
+6. **先に、試験に使う1案件を決めて取り分ける**（4を見る）。学習に使った案件は、試験に使えない。
+   試験の案件の粗編と完成版は、`seqs`・`versions` の名前・日付・長さだけで決める。`show` と `diff` で中を見ない（答えを見た試験になる）。
+
+過去の案件の場所が開けない時は、外付けやクラウドのドライブがつながっているかを本人に聞く。過去の案件が無いなら、6から始める。
 
 ## 3. 決まり帳を作る
 
@@ -72,12 +75,14 @@ python kit.py exam brief 試験の案件名 --request "その案件で頼まれ�
 
 1. `my/exam_briefs/案件名/` に、`with.md`（決まり帳あり）と `without.md`（なし）ができる。
 2. **それぞれを、この会話を知らない新しい AI（サブエージェントか新しい会話）に1つずつ渡す。** 同じモデル・同じ設定にする。「このファイルだけを読み、書いてある形の JSON を返して」とだけ頼む。あなた自身は答えない。
+   本人の設定や記憶に編集の癖が書いてあると、「なし」の側にも混ざる（5の入口を置いた後も同じ）。Claude Code なら、空のフォルダで次の形にすると混ざらない：
+   `claude -p --setting-sources "" --strict-mcp-config --tools "" --disable-slash-commands --system-prompt "渡された文書だけを読み、書いてある形の JSON だけを返す" < with.md > with.json`
 3. **`my/exam/案件名/answer.json` は、答え合わせが終わるまで開かない。** 足す前に完成版の中身を見てしまった案件は、試験に使わない。
-4. 返ってきた JSON を、手を加えずにファイルへ保存して、出す。
+4. 返ってきた JSON を、手を加えずに `my/work/` へ保存して、出す（作業のファイルは全部 `my/work/` に置く。ほかの場所だと git に載る）。
 
 ```
-python kit.py exam submit 試験の案件名 --arm with --plan with.json
-python kit.py exam submit 試験の案件名 --arm without --plan without.json
+python kit.py exam submit 試験の案件名 --arm with --plan my/work/with.json
+python kit.py exam submit 試験の案件名 --arm without --plan my/work/without.json
 python kit.py exam score 試験の案件名
 ```
 

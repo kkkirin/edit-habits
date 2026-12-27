@@ -77,7 +77,7 @@ def make_editor(folder: Path, count: int = 4) -> dict:
         _avi(media[-1], 400)
     jobs = {}
     for j in range(count):
-        cuts = [((i + j) % 4, 50 + 5 * ((i + j) % 5)) for i in range(12)]
+        cuts = [((i + j) % 4, 50 + 5 * ((i + j) % 5) + j) for i in range(12)]
         rough = make_prproj(folder / f"案件{j + 1}_粗編.prproj", media, cuts, [(20, 80, "仮の字")])
         words = [(20, 80, "仮の字")] + [(100 + k * 90, 160 + k * 90, f"話{k + 1}") for k in range(5)]
         final = make_prproj(folder / f"案件{j + 1}_完成.prproj", media, cuts, words)

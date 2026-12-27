@@ -13,6 +13,7 @@ NEAR_SEC = 1.0  # 場所が合ったとみなす幅
 
 
 def _dir(name: str) -> Path:
+    name = store.find(name, store.projects()) or store.safe_name(name)
     p = store.home() / "exam" / name
     if not (p / "answer.json").exists():
         raise SystemExit(f"試験の案件「{name}」がありません。`kit.py add … --exam` で足してください。")
@@ -22,6 +23,8 @@ def _dir(name: str) -> Path:
 def brief(name: str, request: str) -> list[Path]:
     """AI に渡す問題を2つ作る。違いは、決まり帳が付くかどうかだけ。"""
     where, out = _dir(name), []
+    name = where.name
+    jobs.refuse_overlap(name, True, [store.load(where / f"{k}.json") for k in ("rough", "answer")])
     rough = store.load(where / "rough.json")
     table = "\n".join(show.lines(rough))
     ops = "\n".join(f"- `{k}`：{v}" for k, v in diff.OPS.items())
@@ -55,7 +58,7 @@ def brief(name: str, request: str) -> list[Path]:
     return out
 
 
-def read_plan(path: Path) -> list[dict]:
+def read_plan(path: Path, end: int) -> list[dict]:
     text = path.read_text(encoding="utf-8-sig")
     a, b = text.find("{"), text.rfind("}")
     try:
@@ -66,6 +69,8 @@ def read_plan(path: Path) -> list[dict]:
     for i, o in enumerate(ops):
         if not isinstance(o, dict) or o.get("op") not in diff.OPS or isinstance(o.get("at"), bool) or not isinstance(o.get("at"), (int, float)):
             raise SystemExit(f"{path.name} の {i + 1} 件目の op か at が正しくありません：{o}")
+        if o["at"] != int(o["at"]) or not 0 <= o["at"] <= end:
+            raise SystemExit(f"{path.name} の {i + 1} 件目の at は、粗編の中のコマ番号（0〜{end} の整数）ではありません：{o}")
     return ops
 
 
@@ -76,7 +81,7 @@ def submit(name: str, arm: str, plan: str) -> str:
         raise SystemExit("arm は with か without です。")
     if store.load(where / "score.json"):
         raise SystemExit("この試験は、もう答え合わせが済んでいます。答えを見た後の答案は受け取れません。別の案件で試験してください。")
-    store.save(where / f"plan_{arm}.json", {"ops": read_plan(src)})
+    store.save(where / f"plan_{arm}.json", {"ops": read_plan(src, store.load(where / "rough.json")["end"])})
     seal = hashlib.sha256((where / f"plan_{arm}.json").read_bytes()).hexdigest()[:16]
     seals = store.load(where / "seals.json", {})
     seals[arm] = seal
@@ -85,17 +90,19 @@ def submit(name: str, arm: str, plan: str) -> str:
 
 
 def grade(truth: list[dict], plan: list[dict], near: float) -> dict:
-    """回数の差と、場所まで合った数。場所は、種類が同じ物を近い順に1対1で組む。"""
+    """回数の差と、場所まで合った数。場所は、種類が同じ物を1対1で組み、いちばん多く合う組み方で数える。"""
     want, got = Counter(o["op"] for o in truth), Counter(o["op"] for o in plan)
     hit = 0
     for op in diff.OPS:
-        pairs = sorted((abs(t["at"] - p["at"]), i, j) for i, t in enumerate(truth) if t["op"] == op for j, p in enumerate(plan) if p["op"] == op and abs(t["at"] - p["at"]) <= near)
-        used_t, used_p = set(), set()
-        for _, i, j in pairs:
-            if i not in used_t and j not in used_p:
-                used_t.add(i)
-                used_p.add(j)
-        hit += len(used_t)
+        t, p = (sorted(o["at"] for o in rows if o["op"] == op) for rows in (truth, plan))
+        i = j = 0
+        while i < len(t) and j < len(p):
+            if abs(t[i] - p[j]) <= near:
+                hit, i, j = hit + 1, i + 1, j + 1
+            elif t[i] < p[j]:
+                i += 1
+            else:
+                j += 1
     return {
         "counts": {op: got[op] for op in diff.OPS},
         "gap": sum(abs(want[op] - got[op]) for op in diff.OPS),

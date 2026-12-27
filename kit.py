@@ -82,7 +82,8 @@ def cmd_seqs(a) -> int:
 def cmd_versions(a) -> int:
     from habits import jobs, pr_read
 
-    found = jobs.versions(a.prproj)
+    path, _, seq = a.prproj.partition("::")
+    found, rows = jobs.versions(path), []
     if not found:
         print("この .prproj の自動保存は見つかりません。粗編のファイルか、複製しておいたシーケンスを探してください。")
         return 0
@@ -90,22 +91,35 @@ def cmd_versions(a) -> int:
         if jobs.missing_reason(p):
             print(f"（手元に中身が無い）{p.name}")
             continue
-        top = max(pr_read.list_sequences(str(p)), key=lambda s: s["clips"], default=None)
-        print(f"{top['clips'] if top else 0:>5}本 {top['sec'] if top else 0:>8}秒 {top['name'] if top else '-'}  ←  {p}")
+        top = max((s for s in pr_read.list_sequences(str(p)) if not seq or s["name"] == seq), key=lambda s: s["clips"], default=None)
+        if top:
+            rows.append((top["clips"], top["sec"], top["name"], p))
+            print(f"{top['clips']:>5}本 {top['sec']:>8}秒 {top['name']}  ←  {p}")
+    pick = jobs.first_whole(rows)
+    if pick:
+        print(f"\n粗編の候補（長さが最後の版の±10％に入った、最初の版）：{pick[3]}::{pick[2]}")
+    elif seq:
+        print(f"「{seq}」は、自動保存の中で長さや本数が変わっていません。粗編のファイルを探してください。")
     return 0
+
+
+def _size(s: dict) -> str:
+    from habits import roles
+
+    return f"{s['name']} {s['sec']}秒・絵 {len(roles.pictures(s))}本・文字 {len(roles.words(s))}枚"
 
 
 def cmd_add(a) -> int:
     from habits import jobs
 
-    r = jobs.add(a.name, a.final or [], a.rough, a.ae or [], a.genre, a.exam)
+    r = jobs.add(a.name, a.final or [], a.rough, a.ae or [], a.genre, a.exam, a.finish_only)
     if a.exam:
         print(f"試験の案件「{r['name']}」を足しました。完成版の中身は、答え合わせまで表示しません。")
         return 0
     for s in r["seqs"]:
-        print(f"完成版：{s['name']} {s['sec']}秒・絵の段のクリップ {sum(len(t['clips']) for t in s['V'])}本")
+        print("完成版：" + _size(s))
     if r["rough"]:
-        print(f"粗編：{r['rough']['name']} {r['rough']['sec']}秒・絵の段のクリップ {sum(len(t['clips']) for t in r['rough']['V'])}本")
+        print("粗編：" + _size(r["rough"]))
     for d in r["ae"]:
         print(f"AE：コンポ {len(d['comps'])}・層 {sum(len(c['L']) for c in d['comps'])}")
     print("別の案件も足したら：python kit.py learn")
@@ -118,14 +132,15 @@ def cmd_remove(a) -> int:
     from habits import store
 
     jobs = store.projects()
-    if a.name not in jobs:
-        raise SystemExit(f"案件「{a.name}」がありません。")
-    job = jobs.pop(a.name)
-    target = store.home() / ("exam" if job.get("exam") else "tables") / a.name
+    name = store.find(a.name, jobs)
+    if name is None:
+        raise SystemExit(f"案件「{a.name}」がありません。ある物：{'、'.join(jobs) or 'なし'}")
+    job = jobs.pop(name)
+    target = store.home() / ("exam" if job.get("exam") else "tables") / name
     if target.is_dir():
         shutil.rmtree(target)
     store.save_projects(jobs)
-    print(f"「{a.name}」の表を消しました（元の編集データは触っていません）。決まりを数え直すには：python kit.py learn")
+    print(f"「{name}」の表を消しました（元の編集データは触っていません）。決まりを数え直すには：python kit.py learn")
     return 0
 
 
@@ -181,7 +196,7 @@ def cmd_diff(a) -> int:
 
     x, y = pr_read.read(*jobs.split(a.before)), pr_read.read(*jobs.split(a.after))
     d = diff.compare(x, y)
-    print(f"{x['name']} → {y['name']}：長さがそのままの絵 {d['same']}／{d['pictures']}")
+    print(f"{x['name']} → {y['name']}：粗編の絵 {d['pictures']}本のうち、長さがそのまま {d['same_length']}・使う所がそのまま {d['same_part']}")
     for op, n in Counter(o["op"] for o in d["ops"]).most_common():
         print(f"  {n:>4}か所  {diff.OPS[op]}")
     for o in d["ops"][: a.limit]:
@@ -202,7 +217,7 @@ def cmd_exam(a) -> int:
         print("受け取りました。封：" + exam.submit(a.name, a.arm, a.plan))
     else:
         text = exam.report(exam.score(a.name))
-        store.write(store.home() / "exam" / a.name / "結果.md", text)
+        store.write(store.home() / "exam" / (store.find(a.name, store.projects()) or "") / "結果.md", text)
         print(text)
     return 0
 
@@ -274,12 +289,13 @@ def cmd_status(a) -> int:
     book, wait = rules.all_rules(), fixes.waiting()
     placed = [k for k, v in skill.PLACES.items() if (Path.home() / v / "edit-habits" / "SKILL.md").exists()]
     print(f"学習の案件 {len(learn)}（{'、'.join(learn) or 'なし'}）\n試験の案件 {len(exams)}（答え合わせ済み {len(done)}）\n決まり {len(book)}件\n直し {len(fixes.all_fixes())}件（決まりにしていない物 {len(wait)}件）\nふだん使いの入口 {'・'.join(placed) or 'まだ'}")
-    if not learn and not book:
-        nxt = "過去の案件を足す（AGENTS.md の2）"
-    elif learn and not book:
-        nxt = "決まりを数える：python kit.py learn"
-    elif wait:
+    counted = any(r["source"] == "数えた" for r in book)
+    if wait:
         nxt = "決まりにしていない直しを、決まりにする（AGENTS.md の6）"
+    elif not learn and not book:
+        nxt = "過去の案件を足す（AGENTS.md の2）。過去の案件が無ければ、直しから育てる（6）"
+    elif learn and not counted:
+        nxt = "決まりを数える：python kit.py learn"
     elif exams and len(done) < len(exams):
         nxt = "試験を最後までやる（AGENTS.md の4）"
     elif not exams and len(learn) >= 3:
@@ -315,6 +331,7 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--rough", default="", help="粗編の .prproj")
     q.add_argument("--ae", action="append", help=".aep（何回でも）")
     q.add_argument("--genre", default="", help="企業・番組・MVなど")
+    q.add_argument("--finish-only", action="store_true", help="人からもらった粗編を仕上げた案件。カットの癖は数えず、仕上げの癖だけを使う")
     q.add_argument("--exam", action="store_true", help="学習に使わず、試験だけに使う")
     new("remove", cmd_remove, "足した案件の表を消す（元の編集データは触らない）").add_argument("name")
     new("learn", cmd_learn, "足した案件を数えて、決まりの下書きを作る")

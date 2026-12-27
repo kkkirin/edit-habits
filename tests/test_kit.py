@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -88,6 +90,32 @@ class Comparing(unittest.TestCase):
         self.assertEqual(kinds, {"speed", "trim", "zoom", "cut", "transition"})
 
 
+    def test_captions_are_compared(self):
+        a, b = seq([clip("a.mov", 0, 200)]), seq([clip("a.mov", 0, 200)])
+        a["cap"] = [{"s": 0, "e": 40, "t": "甲"}, {"s": 50, "e": 90, "t": "消す"}]
+        b["cap"] = [{"s": 0, "e": 40, "t": "乙"}, {"s": 120, "e": 160, "t": "丙"}]
+        self.assertEqual(self.ops(a, b), [("text_edit", 0), ("text_delete", 50), ("text_add", 120)])
+
+    def test_repeated_clip_is_not_mixed_up_when_pushed_back(self):
+        a = seq([clip("a.mov", 0, 50), clip("a.mov", 50, 100, **zoom(100, 110, 50))])
+        b = seq([clip("t.mov", 0, 50), clip("a.mov", 50, 100), clip("a.mov", 100, 150, **zoom(100, 110, 50))])
+        self.assertEqual(self.ops(a, b), [("insert", 0)])
+
+    def test_speed_only_change_is_not_a_trim(self):
+        # 2倍速にすると、同じ所でも「入り」と長さが半分のコマになる（Premiere の実データで確かめた）
+        a, b = seq([clip("a.mov", 0, 100, 200)]), seq([clip("a.mov", 0, 50, 100, speed=2)])
+        self.assertEqual(self.ops(a, b), [("speed", 0)])
+
+    def test_fast_clip_trimmed_inside_its_part(self):
+        a, b = seq([clip("a.mov", 0, 50, 0, speed=2)]), seq([clip("a.mov", 0, 20, 25, speed=2)])
+        self.assertEqual(self.ops(a, b), [("trim", 0)])
+
+    def test_split_piece_keeps_the_old_move(self):
+        a = seq([clip("a.mov", 0, 100, **zoom(100, 110, 50))])
+        b = seq([clip("a.mov", 0, 60, **zoom(100, 110, 50)), clip("a.mov", 60, 100, 60, **zoom(100, 110, 50))])
+        self.assertEqual({o for o, _ in self.ops(a, b)}, {"trim", "cut"})
+
+
 class Measuring(unittest.TestCase):
     def test_rates(self):
         s = seq(
@@ -101,11 +129,50 @@ class Measuring(unittest.TestCase):
         self.assertEqual((m["voice_speed"]["n"], m["voice_speed"]["d"]), (0, 1))
         self.assertEqual(m["still_zoom_speed"]["values"], [5.0])
 
+    def test_nested_clip_moves_are_counted_apart(self):
+        s = seq([clip("カメラ", 0, 50, **zoom(100, 110, 50)) | {"kind": "nest"}, clip("カメラ", 50, 100) | {"kind": "nest"}, clip("a.mov", 100, 150)])
+        m = measure.premiere(s)
+        self.assertEqual((m["nest_move"]["n"], m["nest_move"]["d"], m["video_move"]["d"]), (1, 2, 1))
+
+    def test_added_things_are_counted_per_minute(self):
+        rough = seq([clip("a.mov", 0, 200)], [text("題", 0, 20)])
+        final = seq([clip("a.mov", 0, 200)], [text("題", 0, 20)] + [text(f"字{i}", 20 * i, 20 * i + 15) for i in range(1, 9)])
+        self.assertEqual(measure.finishing(rough, final)["add_text"]["values"], [60.0])
+        per = {f"p{i}": {"values": [60.0]} for i in range(3)}
+        self.assertNotIn("ほぼ全部", rules.draft_one("add_text", per)["do"])
+        self.assertIn("足さない", rules.draft_one("add_text", {k: {"values": [0]} for k in per})["do"])
+
     def test_title_fade_is_not_a_picture_transition(self):
         s = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("c.mov", 100, 150)], [text("題", 10, 40)])
         s["V"][1]["tr"] = [{"n": "ディゾルブ", "s": 10, "e": 20, "cut": 10}]
         m = measure.premiere(s)
         self.assertEqual((m["pic_transition"]["n"], m["text_fade"]["n"]), (0, 1))
+
+
+    def test_deleted_cuts_are_not_kept(self):
+        a = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("c.mov", 100, 150)])
+        m = measure.finishing(a, seq([clip("a.mov", 0, 50)]))
+        self.assertEqual((m["keep_length"]["n"], m["keep_length"]["d"]), (1, 3))
+        m = measure.finishing(a, seq([clip("a.mov", 0, 50, 5), clip("b.mov", 50, 100), clip("c.mov", 100, 150)]))
+        self.assertEqual((m["keep_length"]["n"], m["keep_part"]["n"]), (3, 2))
+
+    def test_move_on_a_new_picture_is_not_added_to_the_rough(self):
+        a = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("c.mov", 100, 150)])
+        b = seq(a["V"][0]["clips"], [clip("t.jpg", 10, 40, **zoom(100, 110, 30))])
+        m = measure.finishing(a, b)["add_zoom"]
+        self.assertEqual((m["n"], m["d"]), (0, 3))
+
+    def test_hidden_dissolve_is_not_counted(self):
+        s = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("d.mov", 100, 200)], [clip("c.mov", 25, 75)], [text("題", 45, 70)], trans=[{"n": "ディゾルブ", "s": 45, "e": 55, "cut": 50}])
+        m = measure.premiere(s)
+        self.assertEqual((m["pic_transition"]["n"], m["text_fade"]["n"]), (0, 0))
+
+    def test_cuts_of_someone_else_are_not_learned(self):
+        a = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("c.mov", 100, 150)])
+        b = seq(a["V"][0]["clips"], [text("題", 10, 40)])
+        mine = measure.own_part(measure.premiere(b), a)
+        self.assertTrue(mine)
+        self.assertEqual({measure.METRICS[k][0] for k in mine}, {"text"})
 
 
 class Rules(Home):
@@ -137,6 +204,11 @@ class Rules(Home):
         r = rules.draft_one("still_move", per)
         self.assertIn("案件で変わる", r["do"])
         self.assertEqual(r["confidence"], "低")
+
+    def test_same_share_in_every_job_is_stated_as_a_range(self):
+        r = rules.draft_one("keep_length", {f"p{i}": {"n": n, "d": 100, "ex": []} for i, n in enumerate((78, 87, 82))})
+        self.assertIn("78%〜87%。この幅", r["do"])
+        self.assertEqual(r["confidence"], "中")
 
     def test_two_jobs_are_always_low(self):
         r = rules.draft_one("pic_transition", {"a": {"n": 0, "d": 99, "ex": []}, "b": {"n": 0, "d": 99, "ex": []}})
@@ -172,6 +244,16 @@ class Exam(Home):
         with self.assertRaises(SystemExit):
             exam.submit("E", "without", self.plan([]))
 
+    def test_name_with_spaces_reaches_the_same_job(self):
+        self.start()
+        name = store.safe_name("企業 紹介")
+        (store.home() / "exam" / "E").rename(store.home() / "exam" / name)
+        store.save_projects({name: {"exam": True, "files": []}})
+        self.assertEqual(len(exam.brief("企業 紹介", "")), 2)
+        env = {**os.environ, "EDIT_HABITS_HOME": str(store.home()), "PYTHONUTF8": "1"}
+        r = subprocess.run([sys.executable, str(ROOT / "kit.py"), "remove", "企業 紹介"], capture_output=True, text=True, encoding="utf-8", env=env)
+        self.assertEqual((r.returncode, store.projects()), (0, {}), r.stdout + r.stderr)
+
     def test_changed_plan_is_not_scored(self):
         self.start()
         exam.submit("E", "with", self.plan([]))
@@ -179,6 +261,16 @@ class Exam(Home):
         store.save(store.home() / "exam" / "E" / "plan_with.json", {"ops": [{"op": "text_add", "at": 10}]})
         with self.assertRaises(SystemExit):
             exam.score("E")
+
+    def test_most_matches_are_counted(self):
+        rows = lambda *at: [{"op": "zoom", "at": x} for x in at]
+        self.assertEqual(exam.grade(rows(0, 30), rows(20, 50), 25)["f1"], 1.0)
+
+    def test_place_outside_the_rough_is_refused(self):
+        self.start()
+        for at in (-20, 101, 10.5):
+            with self.assertRaises(SystemExit):
+                exam.submit("E", "with", self.plan([{"op": "text_add", "at": at}]))
 
     def test_wrong_op_is_refused(self):
         self.start()
@@ -199,11 +291,32 @@ class Files(Home):
         with self.assertRaises(SystemExit):
             jobs.add("試験", [str(final)], str(rough), [], "", True)
 
+    def test_renamed_copy_cannot_be_learned_and_examined(self):
+        rough, final, _ = demo.make_editor(self.dir, 1)["案件1"]
+        jobs.add("学習", [str(final)], str(rough), [], "", False)
+        copies = [shutil.copy(p, self.dir / f"別名_{p.name}") for p in (rough, final)]
+        with self.assertRaises(SystemExit):
+            jobs.add("試験", [str(copies[1])], str(copies[0]), [], "", True)
+
+    def test_names_that_share_a_folder_are_refused(self):
+        made = demo.make_editor(self.dir, 2)
+        jobs.add("CM 1", [str(made["案件1"][1])], "", [], "", False)
+        for name in ("cm 1", "CM_1"):
+            with self.assertRaises(SystemExit):
+                jobs.add(name, [str(made["案件2"][1])], "", [], "", False)
+        jobs.add("CM 1", [str(made["案件1"][1])], "", [], "", False)
+        self.assertEqual(list(store.projects()), ["CM_1"])
+
     def test_source_is_untouched(self):
         rough, final, _ = demo.make_editor(self.dir, 1)["案件1"]
         before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in (rough, final)]
         jobs.add("学習", [str(final)], str(rough), [], "", False)
         self.assertEqual(before, [(p.read_bytes(), p.stat().st_mtime_ns) for p in (rough, final)])
+
+    def test_rough_is_the_first_whole_version(self):
+        rows = [(0, 500.0), (90, 700.0), (95, 540.0), (100, 505.0), (120, 500.0)]
+        self.assertEqual(jobs.first_whole(rows[1:]), (95, 540.0))
+        self.assertIsNone(jobs.first_whole([(120, 500.0), (120, 500.0)]))
 
     def test_versions_are_oldest_first_and_only_that_project(self):
         d = self.dir / "Adobe Premiere Pro Auto-Save"
@@ -221,6 +334,13 @@ class Growing(Home):
         self.assertEqual(len(fixes.waiting()), 1)
         fixes.link(1, "この回だけ")
         self.assertEqual(fixes.waiting(), [])
+
+    def test_waiting_fix_comes_first(self):
+        env = {**os.environ, "EDIT_HABITS_HOME": str(store.home()), "PYTHONUTF8": "1"}
+        run = lambda: subprocess.run([sys.executable, str(ROOT / "kit.py"), "status"], capture_output=True, text=True, encoding="utf-8", env=env).stdout
+        self.assertIn("過去の案件を足す", run())
+        fixes.add("A", "ズームいらない", "足しすぎ", "10", "")
+        self.assertIn("決まりにしていない直し", run().splitlines()[-1])
 
     def test_skill_does_not_overwrite_someone_elses(self):
         p = self.dir / ".claude/skills/edit-habits/SKILL.md"
@@ -244,6 +364,20 @@ class Whole(unittest.TestCase):
             self.skipTest("git の中ではない")
         bad = [f for f in r.stdout.splitlines() if f.startswith("my/") or f.endswith((".prproj", ".aep", ".mp4", ".mov"))]
         self.assertEqual(bad, [])
+
+    def test_commands_in_the_guides_can_be_typed_as_they_are(self):
+        import kit
+
+        found = 0
+        for f in ("AGENTS.md", "guide/edit.md", "guide/rules.md", "README.md"):
+            for line in (ROOT / f).read_text(encoding="utf-8").splitlines():
+                if line.startswith("python kit.py "):
+                    found += 1
+                    try:
+                        kit.parser().parse_args(shlex.split(line, comments=True)[2:])
+                    except SystemExit:
+                        self.fail(f"{f}：{line}")
+        self.assertGreater(found, 8)
 
     def test_video_check(self):
         try:

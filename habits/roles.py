@@ -6,6 +6,7 @@ from collections import defaultdict
 
 TEXT_IMAGE = re.compile(r"telop|テロップ|字幕|肩書|caption|subtitle|lower.?third|title|タイトル|logo|ロゴ", re.I)
 STILL = re.compile(r"\.(jpe?g|png|psd|ai|tiff?|bmp|gif|heic|webp)$", re.I)
+ALPHA = re.compile(r"\.(png|psd|ai|gif|webp|aep)\b", re.I)
 AE_LINK = re.compile(r"\.aep\b", re.I)
 
 
@@ -22,7 +23,7 @@ def fonts_of(c: dict) -> list[str]:
 
 
 def is_text(c: dict) -> bool:
-    if c.get("kind") in ("text", "mogrt"):
+    if c.get("kind") in ("text", "mogrt", "caption"):
         return True
     return bool(c.get("kind") in ("media", "graphic") and TEXT_IMAGE.search(c.get("name") or ""))
 
@@ -101,8 +102,15 @@ def transitions(seq: dict) -> list[tuple[int, dict]]:
     return [(t["i"], x) for t in seq["V"] if not t.get("mute") for x in t.get("tr", [])]
 
 
+def _hides(c: dict) -> bool:
+    """下の絵を隠す絵。透ける物（重ね方・不透明度・透過のある画像）と、端に置いた小窓は、隠さないとみなす。"""
+    if c.get("blend") or opacity(c) not in (None, 100, 100.0) or ALPHA.search(c.get("name") or ""):
+        return False
+    return motion(c).get("pos", [0.5, 0.5]) == [0.5, 0.5]
+
+
 def picture_transitions(seq: dict) -> list[dict]:
-    """両側に絵があるつなぎだけ（字や1枚だけの出し入れは数えない）。"""
+    """両側に絵があり、上の絵に隠れていないつなぎだけ（字や1枚だけの出し入れは数えない）。"""
     pics = pictures(seq)
     ends = {(i, c["e"]) for i, c in pics}
     starts = {(i, c["s"]) for i, c in pics}
@@ -110,7 +118,10 @@ def picture_transitions(seq: dict) -> list[dict]:
     def near(where: set, i: int, cut: int) -> bool:
         return any((i, cut + d) in where for d in (-1, 0, 1))
 
-    return [x for i, x in transitions(seq) if near(ends, i, x["cut"]) and near(starts, i, x["cut"])]
+    def hidden(i: int, x: dict) -> bool:
+        return any(k > i and c["s"] <= x["s"] and x["e"] <= c["e"] and _hides(c) for k, c in pics)
+
+    return [x for i, x in transitions(seq) if near(ends, i, x["cut"]) and near(starts, i, x["cut"]) and not hidden(i, x)]
 
 
 def tc(frame: int, fps: float) -> str:
