@@ -439,11 +439,13 @@ class Files(Home):
 
     def test_remove_needs_the_same_name(self):
         made = demo.make_editor(self.dir, 1)
-        jobs.add("A B", [str(made["案件1"][1])], "", [], "", False)
+        jobs.add("A B", [str(made["案件1"][1])], str(made["案件1"][0]), [], "", True)
+        exam.brief("A B", "")
         env = {**os.environ, "EDIT_HABITS_HOME": str(store.home()), "PYTHONUTF8": "1"}
         for name, left in (("A/B", 1), ("a b", 1), ("A B", 0)):
             subprocess.run([sys.executable, str(ROOT / "kit.py"), "remove", name], capture_output=True, env=env)
             self.assertEqual(len(store.projects()), left, name)
+        self.assertEqual([p.name for p in (store.home() / "exam_briefs").iterdir()], [])
 
     def test_overlap_counts_repeats(self):
         def job(letters: str) -> dict:

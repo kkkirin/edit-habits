@@ -141,8 +141,9 @@ def cmd_remove(a) -> int:
         raise SystemExit(f"「{a.name}」はありません。「{jobs[name].get('label', name)}」の事なら、その名前で指定してください。")
     job = jobs.pop(name)
     target = store.home() / ("exam" if job.get("exam") else "tables") / name
-    if target.is_dir():
-        shutil.rmtree(target)
+    for folder in (target, store.home() / "exam_briefs" / name):
+        if folder.is_dir():
+            shutil.rmtree(folder)
     store.save_projects(jobs)
     print(f"「{name}」の表を消しました（元の編集データは触っていません）。決まりを数え直すには：python kit.py learn")
     return 0
