@@ -42,7 +42,8 @@ def row(track: str, c: dict) -> str:
     return " ".join(out)[:420]
 
 
-def lines(seq: dict, a: int = 0, b: int = 10**9, sides: str = "VA") -> list[str]:
+def lines(seq: dict, a: int = 0, b: int = 10**9, sides: str = "VA", clock: bool = False) -> list[str]:
+    """clock を付けると、行の頭に 分:秒:コマ を書く（根拠の時刻を書き写すため）。"""
     out = []
     for side in sides:
         for t in seq[side]:
@@ -55,7 +56,7 @@ def lines(seq: dict, a: int = 0, b: int = 10**9, sides: str = "VA") -> list[str]
                     out.append((x["s"], side == "A", t["i"], f"{name} {x['s']}-{x['e']} つなぎ {x['n']}"))
     if "V" in sides:
         out += [(c["s"], False, 99, f"字幕 {c['s']}-{c['e']} 「{(c['t'] or '')[:120]}」") for c in seq.get("cap", []) if c["s"] < b and c["e"] > a]
-    return [r[3] for r in sorted(out, key=lambda r: r[:3])]
+    return [(roles.tc(r[0], seq["fps"]) + " " if clock else "") + r[3] for r in sorted(out, key=lambda r: r[:3])]
 
 
 def head(seq: dict) -> str:

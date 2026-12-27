@@ -207,6 +207,18 @@ class Measuring(unittest.TestCase):
         m = measure.finishing(seq([clip("a.mov", 0, 100)]), seq([clip("a.mov", 0, 100), clip("n.mov", 100, 200)], trans=tr))
         self.assertNotIn("add_transition", m)
 
+    def test_one_sided_fade_and_fast_nest_are_counted(self):
+        s = seq([clip("a.mov", 0, 200)], [clip("b.mov", 20, 80), clip("c.mov", 100, 150)], [clip("入れ子", 0, 40, speed=3) | {"kind": "nest"}])
+        s["V"][1]["tr"] = [{"n": "ディゾルブ", "s": 72, "e": 80, "cut": 80}]
+        m = measure.premiere(s)
+        self.assertEqual((m["pic_fade"]["n"], m["pic_fade"]["d"], m["pic_transition"]["n"]), (1, 3, 0))
+        self.assertEqual((m["speed_change"]["n"], m["speed_change"]["d"]), (1, 4))
+
+    def test_added_effect_is_counted(self):
+        a = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100)])
+        b = seq([clip("a.mov", 0, 50, fx=[{"m": "Noise", "n": "ノイズ"}]), clip("b.mov", 50, 100)])
+        self.assertEqual((measure.finishing(a, b)["add_effect"]["n"], measure.finishing(a, b)["add_effect"]["d"]), (1, 2))
+
     def test_names_from_the_given_rough_are_all_removed(self):
         fx = {"fx": [{"m": f"FX{i}", "n": f"効果{i}"} for i in range(21)]}
         s = seq([clip("a.mov", 0, 50, **fx)])
@@ -252,7 +264,7 @@ class Rules(Home):
 
     def test_same_share_in_every_job_is_stated_as_a_range(self):
         r = rules.draft_one("keep_length", {f"p{i}": {"n": n, "d": 100, "ex": []} for i, n in enumerate((78, 87, 82))})
-        self.assertIn("78%〜87%。この幅", r["do"])
+        self.assertIn("78%〜87%（どの版を", r["do"])
         self.assertEqual(r["confidence"], "中")
 
     def test_a_handful_is_not_stated_as_a_rule(self):
@@ -319,6 +331,17 @@ class Exam(Home):
         exam.submit("E", "with", self.plan([]))
         exam.submit("E", "without", self.plan([{"op": "zoom", "at": 0}, {"op": "zoom", "at": 50}]))
         self.assertIn("足しすぎを止めた事", exam.score("E")["result"])
+
+    def test_result_does_not_claim_less_adding_when_it_did_not(self):
+        rough = seq([clip(f"{i}.mov", i * 50, i * 50 + 50) for i in range(12)])
+        self.start()
+        store.save(store.home() / "exam" / "E" / "rough.json", rough)
+        store.save(store.home() / "exam" / "E" / "answer.json", seq(rough["V"][0]["clips"], [text(f"字{i}", i * 50, i * 50 + 40) for i in range(12)]))
+        exam.submit("E", "with", self.plan([{"op": "text_add", "at": 0}, {"op": "zoom", "at": 0}]))
+        exam.submit("E", "without", self.plan([{"op": "zoom", "at": 0}]))
+        r = exam.score("E")["result"]
+        self.assertIn("大きくは変わらない", r)
+        self.assertNotIn("足しすぎを止めた", r)
 
     def test_changed_plan_is_not_scored(self):
         self.start()

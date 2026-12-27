@@ -52,11 +52,11 @@ def draft_one(key: str, per: dict[str, dict]) -> dict | None:
         if few:
             do, odd = f"{label}は、まだ {n}/{d} しか数えていない。決まりとしては使わない（参考）", []
         elif share <= 0.1 and hi <= 0.25:
-            do, odd = f"{label}は、ほぼ0。指示が無ければ、しない", [p for p, v in vals.items() if v > 0.1]
+            do, odd = f"{label}は、ほぼ0。指示が無ければ、しない", [f"{p} {per[p]['n']}/{per[p]['d']}" for p, v in vals.items() if v > 0.05]
         elif share >= 0.9 and lo >= 0.75:
-            do, odd = f"{label}は、ほぼ全部。指示が無ければ、いつもこうする", [p for p, v in vals.items() if v < 0.9]
+            do, odd = f"{label}は、ほぼ全部。指示が無ければ、いつもこうする", [f"{p} {per[p]['n']}/{per[p]['d']}" for p, v in vals.items() if v < 0.95]
         elif hi - lo <= 0.15 and k >= 3:
-            do, odd = f"{label}は、どの案件でも {lo:.0%}〜{hi:.0%}。この幅に収める", []
+            do, odd = f"{label}は、どの案件でも {lo:.0%}〜{hi:.0%}" + ("（どの版を粗編にしたかでも変わるので、目安）" if area == "finish" else "。この幅に収める"), []
         else:
             do, odd = f"{label}は、案件で変わる（{lo:.0%}〜{hi:.0%}）。始める前に、似た案件の数に合わせる", []
         steady, count = "案件で変わる" not in do, f"全体で {n}/{d}（{share:.0%}）。案件ごと：{each}"
@@ -64,7 +64,7 @@ def draft_one(key: str, per: dict[str, dict]) -> dict | None:
         steady = steady and not few
     else:
         q = {p: measure.quart(per[p]["values"]) for p in vals}
-        do = f"{label}は、0。指示が無ければ、足さない" if hi == 0 and key.startswith("add_") else f"{label}は、案件ごとの真ん中で {_num(lo, unit)}{'' if lo == hi else '〜' + _num(hi, unit)}。1つの数に決めず、似た案件の幅から選ぶ"
+        do = f"{label}は、{_num(lo, unit)}だった。1案件だけの数なので、目安" if k == 1 and hi else f"{label}は、0。指示が無ければ、足さない" if hi == 0 and key.startswith("add_") else f"{label}は、案件ごとの真ん中で {_num(lo, unit)}{'' if lo == hi else '〜' + _num(hi, unit)}。1つの数に決めず、似た案件の幅から選ぶ"
         count = "案件ごとの（4分の1・真ん中・4分の3）：" + "、".join(f"{p}（{_num(a, unit)}・{_num(b, unit)}・{_num(c, unit)}）" for p, (a, b, c) in q.items())
         evidence, odd = list(vals)[:6], []
         steady, few = hi <= max(lo, 1e-9) * 1.5, False
@@ -136,7 +136,7 @@ def ordered(rules: list[dict]) -> list[dict]:
 
 def render(rules: list[dict], names: dict | None = None) -> str:
     """AI が作業の前に読む1枚。"""
-    out = ["# 編集の決まり帳", "", "上にある物ほど強い。ぶつかったら上に従う。**足す前に「この人はここで足すか」を引き、決まりに無ければ足さずに提案する。**", ""]
+    out = ["# 編集の決まり帳", "", "上にある物ほど強い。ぶつかったら上に従う。**足す・消す・変える前に「この人はここでそうするか」を引き、決まりに無ければ、手を動かさずに提案する。**", ""]
     for src in SOURCES:
         rows = [r for r in ordered(rules) if r["source"] == src]
         if not rows:

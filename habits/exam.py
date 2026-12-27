@@ -139,7 +139,8 @@ def score(name: str) -> dict:
     else:
         out["result"] = "はっきりした差は無い（回数と場所で、勝ち負けが分かれたか同じ）"
     if "ありの方が" in out["result"] and a["gap"] >= out["nothing"]["gap"] * 0.8:
-        out["result"] += "。ただし、何もしない場合と大きくは変わらない（効いたのは主に、足しすぎを止めた事）"
+        why = "（効いたのは主に、足しすぎを止めた事）" if b["over"] - a["over"] > b["under"] - a["under"] else ""
+        out["result"] += "。ただし、何もしない場合と大きくは変わらない" + why
     store.save(where / "score.json", out)
     return out
 

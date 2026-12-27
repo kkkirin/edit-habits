@@ -1,6 +1,7 @@
 """ふだんの頼み事でも決まり帳が読まれるよう、AI の道具置き場に入口（SKILL.md）を置く。"""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from . import store
@@ -18,7 +19,7 @@ description: この人の過去の編集から作った決まり帳。Premiere P
 {MARK}
 
 1. 作る前に `{my / 'rules.md'}` を全部読む。上にある決まりほど強い。
-2. 手順は `{kit / 'guide' / 'edit.md'}` に従う。道具は `python "{kit / 'kit.py'}"` で動かす。
+2. 手順は `{kit / 'guide' / 'edit.md'}` に従う。道具は `"{sys.executable}" "{kit / 'kit.py'}"` で動かす。
 3. 本人に直しを言われたら、直した後に、その言葉を決まり帳に足す（同じ手順書の「直しを言われたら」）。
 """
 

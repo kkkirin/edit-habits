@@ -13,6 +13,7 @@ from . import roles
 METRICS: dict[str, tuple[str, str, str, str]] = {
     "shot_sec": ("cut", "dist", "1カットの長さ", "秒"),
     "pic_transition": ("cut", "rate", "絵と絵のつなぎに、ディゾルブなどを使う割合", ""),
+    "pic_fade": ("cut", "rate", "上に重ねた絵を、溶かして出すか消す割合（片側だけのつなぎ）", ""),
     "video_move": ("motion", "rate", "動画の素材に、位置・大きさの動きを付ける割合", ""),
     "nest_move": ("motion", "rate", "入れ子（マルチカメラを含む）に、位置・大きさの動きを付ける割合", ""),
     "still_move": ("motion", "rate", "写真などの止まった絵に、動きを付ける割合", ""),
@@ -27,6 +28,7 @@ METRICS: dict[str, tuple[str, str, str, str]] = {
     "keep_length": ("finish", "rate", "粗編のカットを消さず、長さもそのまま残す割合", ""),
     "keep_part": ("finish", "rate", "粗編のカットを消さず、素材の使う所もそのまま残す割合", ""),
     "add_zoom": ("finish", "rate", "粗編の絵に、動きを足す割合", ""),
+    "add_effect": ("finish", "rate", "粗編の絵に、エフェクト（色・ノイズなど）を足す割合", ""),
     "add_transition": ("finish", "rate", "粗編の切れ目に、つなぎを足す割合", ""),
     "add_picture": ("finish", "dist", "粗編に無い絵を足す数（1分あたり）", "本"),
     "change_frame": ("finish", "rate", "粗編の位置・大きさを、動かさずに変える割合", ""),
@@ -41,7 +43,7 @@ METRICS: dict[str, tuple[str, str, str, str]] = {
     "ae_multi": ("ae", "rate", "AEの1つの層で、2種類以上を同時に動かす割合", ""),
     "ae_expression": ("ae", "rate", "AEの層にエクスプレッションを使う割合", ""),
 }
-VERSION = 2  # 数え方を変えたら上げる。古い数は、learn が元の表から数え直す
+VERSION = 3  # 数え方を変えたら上げる。古い数は、learn が元の表から数え直す
 MOVES = {"ADBE Position", "ADBE Position_0", "ADBE Position_1", "ADBE Scale", "ADBE Rotate Z"}
 
 
@@ -74,8 +76,13 @@ def premiere(seq: dict) -> dict:
     still = [c for c in pics if roles.is_still(c)]
     if video:
         out["video_move"] = rate([at(c) for c in video if roles.moves(c)], len(video))
-        out["speed_change"] = rate([at(c) for c in video if c.get("speed", 1) != 1], len(video))
     nest = [c for c in pics if c["kind"] == "nest"]
+    if video or nest:
+        out["speed_change"] = rate([at(c) for c in video + nest if c.get("speed", 1) != 1], len(video + nest))
+    low = min((i for i, _ in roles.pictures(seq)), default=0)
+    over = [(i, c) for i, c in roles.pictures(seq) if i > low]
+    if over:
+        out["pic_fade"] = rate([at(c) for i, c in over if roles.fades_alone(seq, i, c)], len(over))
     if nest:
         out["nest_move"] = rate([at(c) for c in nest if roles.moves(c)], len(nest))
     if still:
@@ -126,6 +133,7 @@ def finishing(rough: dict, final: dict) -> dict:
         out["keep_part"] = {"n": d["same_part"], "d": d["pictures"], "ex": []}
         out["add_zoom"] = rate(touched("zoom"), d["pictures"])
         out["change_frame"] = rate(touched("transform"), d["pictures"])
+        out["add_effect"] = rate(touched("effect"), d["pictures"])
         joints = [x[1] for x, y in zip(roles.shots(rough), roles.shots(rough)[1:]) if x[1] == y[0]]
         if joints:
             hit = {}

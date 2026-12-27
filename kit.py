@@ -98,8 +98,10 @@ def cmd_versions(a) -> int:
     pick = jobs.first_whole(rows)
     if pick:
         print(f"\n粗編の候補（長さが最後の版の±10％に入った、最初の版）：{pick[3]}::{pick[2]}")
+        if pick[0] >= rows[-1][0] * 0.98:
+            print("この候補は、絵の本数がもう完成とほぼ同じです。粗編として渡された時点に近い、もっと前の版が無いかも見てください。")
     elif seq:
-        print(f"「{seq}」は、自動保存の中で長さや本数が変わっていません。粗編のファイルを探してください。")
+        print(f"「{seq}」は、自動保存の中で長さや本数が変わっていません。途中でシーケンスの名前が変わったかもしれないので、::以下を省いて試してください。それでも無ければ、粗編のファイルを探してください。")
     return 0
 
 
@@ -186,8 +188,8 @@ def cmd_show(a) -> int:
     from habits import jobs, pr_read, show
 
     s = pr_read.read(*jobs.split(a.prproj))
-    print(show.head(s))
-    print("\n".join(show.lines(s, a.start, a.end)))
+    print(show.head(s) + "　※行の頭は 分:秒:コマ、次の数はコマ番号")
+    print("\n".join(show.lines(s, a.start, a.end, clock=True)))
     return 0
 
 

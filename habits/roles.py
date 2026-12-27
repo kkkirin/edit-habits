@@ -131,6 +131,19 @@ def picture_transitions(seq: dict) -> list[dict]:
     return [x for i, x in transitions(seq) if near(ends, i, x["cut"]) and near(starts, i, x["cut"]) and not hidden(i, x)]
 
 
+def fades_alone(seq: dict, i: int, c: dict) -> bool:
+    """この絵の頭か尻に、隣の絵とつながらない（片側だけの）つなぎが付いているか。"""
+    track = next(t for t in seq["V"] if t["i"] == i)
+    clips = [x for x in track["clips"] if x is not c and not x.get("off")]
+    for x in track.get("tr", []):
+        head = abs(x["cut"] - c["s"]) <= 1 or x["s"] == c["s"]
+        tail = abs(x["cut"] - c["e"]) <= 1 or x["e"] == c["e"]
+        if (head and not any(abs(o["e"] - c["s"]) <= 1 for o in clips)) or (tail and not any(abs(o["s"] - c["e"]) <= 1 for o in clips)):
+            return True
+    return False
+
+
 def tc(frame: int, fps: float) -> str:
+    """分:秒:コマ。"""
     n = max(1, round(fps))
     return f"{frame // n // 60:02d}:{frame // n % 60:02d}:{frame % n:02d}"
