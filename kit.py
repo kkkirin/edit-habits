@@ -135,6 +135,8 @@ def cmd_remove(a) -> int:
     name = store.find(a.name, jobs)
     if name is None:
         raise SystemExit(f"案件「{a.name}」がありません。ある物：{'、'.join(jobs) or 'なし'}")
+    if store.safe_name(a.name) != name:
+        raise SystemExit(f"「{a.name}」はありません。「{jobs[name].get('label', name)}」の事なら、その名前で指定してください。")
     job = jobs.pop(name)
     target = store.home() / ("exam" if job.get("exam") else "tables") / name
     if target.is_dir():
@@ -145,9 +147,9 @@ def cmd_remove(a) -> int:
 
 
 def cmd_learn(a) -> int:
-    from habits import jobs, rules
+    from habits import jobs
 
-    new, kept, n = rules.draft()
+    new, kept, n = jobs.learn()
     if not n:
         raise SystemExit("学習に使う案件がありません。先に `kit.py add` で足してください。")
     p = jobs.publish_rules()

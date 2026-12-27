@@ -29,6 +29,8 @@ def collect() -> tuple[dict, dict]:
         if job.get("exam"):
             continue
         m = store.load(store.home() / "tables" / name / "measures.json")
+        if m and m.get("v") != measure.VERSION:
+            raise SystemExit("道具の数え方が新しくなりました。先に、数え直してください：python kit.py learn")
         if m:
             rows[name] = m
     return rows, jobs
@@ -45,8 +47,11 @@ def draft_one(key: str, per: dict[str, dict]) -> dict | None:
     if form == "rate":
         n, d = sum(per[p]["n"] for p in vals), sum(per[p]["d"] for p in vals)
         share = n / d
+        few = d < 10
         each = "、".join(f"{p} {per[p]['n']}/{per[p]['d']}" for p in vals)
-        if share <= 0.1 and hi <= 0.25:
+        if few:
+            do, odd = f"{label}は、まだ {n}/{d} しか数えていない。決まりとしては使わない（参考）", []
+        elif share <= 0.1 and hi <= 0.25:
             do, odd = f"{label}は、ほぼ0。指示が無ければ、しない", [p for p, v in vals.items() if v > 0.1]
         elif share >= 0.9 and lo >= 0.75:
             do, odd = f"{label}は、ほぼ全部。指示が無ければ、いつもこうする", [p for p, v in vals.items() if v < 0.9]
@@ -56,17 +61,15 @@ def draft_one(key: str, per: dict[str, dict]) -> dict | None:
             do, odd = f"{label}は、案件で変わる（{lo:.0%}〜{hi:.0%}）。始める前に、似た案件の数に合わせる", []
         steady, count = "案件で変わる" not in do, f"全体で {n}/{d}（{share:.0%}）。案件ごと：{each}"
         evidence = [e for p in vals for e in per[p].get("ex", [])[:2]][:6] or list(vals)[:6]
-        if d < 10:
-            steady = False
+        steady = steady and not few
     else:
         q = {p: measure.quart(per[p]["values"]) for p in vals}
         do = f"{label}は、0。指示が無ければ、足さない" if hi == 0 and key.startswith("add_") else f"{label}は、案件ごとの真ん中で {_num(lo, unit)}{'' if lo == hi else '〜' + _num(hi, unit)}。1つの数に決めず、似た案件の幅から選ぶ"
         count = "案件ごとの（4分の1・真ん中・4分の3）：" + "、".join(f"{p}（{_num(a, unit)}・{_num(b, unit)}・{_num(c, unit)}）" for p, (a, b, c) in q.items())
         evidence, odd = list(vals)[:6], []
-        steady = hi <= max(lo, 1e-9) * 1.5
+        steady, few = hi <= max(lo, 1e-9) * 1.5, False
     confidence = "低" if k < 3 else "高" if steady and k >= 4 else "中" if steady else "低"
-    few = k < 3 or (form == "rate" and d < 10)
-    misses = "、".join(odd) if odd else "数えた範囲では無し" if steady else "数が少なく、まだ決まりと言えない" if few else "案件ごとの差が大きい（1つの数にできない）"
+    misses = "、".join(odd) if odd else "数が少なく、まだ分からない" if few else f"まだ{k}案件だけで、外れる案件があるかは分からない" if k < 3 else "数えた範囲では無し" if steady else "案件ごとの差が大きい（1つの数にできない）"
     return {"id": f"auto-{key}", "area": area, "when": "いつも（案件の種類で分けていない）", "do": do, "count": count, "evidence": evidence, "misses": misses, "confidence": confidence, "source": "数えた", "projects": sorted(vals)}
 
 

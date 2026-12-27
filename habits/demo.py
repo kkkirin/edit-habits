@@ -105,7 +105,7 @@ def run(folder: Path) -> list[tuple[str, bool, str]]:
     step("Premiere のデータを読む", len(s["V"][0]["clips"]) == 12 and s["fps"] == FPS, f"絵 {len(s['V'][0]['clips'])}本")
     ae = store.load(store.home() / "tables" / names[0] / "ae_1.json")
     step("After Effects のデータを読む", len(ae["comps"][0]["L"][0]["p"]) == 2, "動き2つ")
-    new, _, n = rules.draft()
+    new, _, n = jobs.learn()
     book = {r["id"]: r for r in rules.all_rules()}
     step("決まりを数える", n == 3 and "ほぼ0" in book["auto-pic_transition"]["do"] and "ほぼ全部" in book["auto-keep_length"]["do"], f"{new}件")
     step("決まりの書き方の点検", not rules.lint(rules.all_rules()))

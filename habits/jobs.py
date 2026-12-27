@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import sys
+from collections import Counter
 from pathlib import Path
 
 from . import ae_read, measure, pr_read, roles, rules, store
@@ -77,23 +78,60 @@ def split(ref: str) -> tuple[str, str]:
     return str(p), seq
 
 
-def _prints(seq: dict) -> set[tuple]:
-    return {(c["name"], c["in"], c["e"] - c["s"]) for _, c in roles.pictures(seq)}
+def _prints(seq: dict) -> Counter:
+    """編集の指紋。絵の並びの中身（絵が無ければ文字）を、重なった回数ごと持つ。"""
+    pics = Counter(f"{c['name']}|{c['in']}|{c['e'] - c['s']}" for _, c in roles.pictures(seq))
+    return pics or Counter(f"{roles.text_of(c) or c['name']}|{c['s']}|{c['e'] - c['s']}" for c in roles.words(seq))
+
+
+def _job_prints(where: Path) -> list[Counter]:
+    return [_prints(store.load(f)) for f in sorted(where.glob("*.json")) if f.name == "rough.json" or f.name.startswith(("final_", "answer"))]
 
 
 def refuse_overlap(name: str, exam: bool, seqs: list[dict]) -> None:
     """学習と試験に同じ編集が入っていたら止める。別名の保存や自動保存でも、カットの半分以上が同じなら同じ物とみなす。"""
-    mine = [p for p in map(_prints, seqs) if p]
+
+    def same(theirs: list[Counter]) -> bool:
+        return any(p and t and (p & t).total() * 2 >= min(p.total(), t.total()) for p in mine for t in theirs)
+
+    mine = [_prints(s) for s in seqs]
     for other, job in store.projects().items():
-        if other == name or bool(job.get("exam")) == exam:
-            continue
-        where = store.home() / ("tables" if exam else "exam") / other
-        for f in sorted(where.glob("*.json")):
-            if f.name != "rough.json" and not f.name.startswith(("final_", "answer")):
-                continue
-            theirs = _prints(store.load(f))
-            if theirs and any(len(p & theirs) * 2 >= min(len(p), len(theirs)) for p in mine):
-                raise SystemExit(f"「{name}」と「{other}」は、カットの半分以上が同じです。学習と試験に同じ編集を使うと、答えを見た試験になります。")
+        if other != name and bool(job.get("exam")) != exam and same(_job_prints(store.home() / ("tables" if exam else "exam") / other)):
+            raise SystemExit(f"「{name}」と「{other}」は、カットの半分以上が同じです。学習と試験に同じ編集を使うと、答えを見た試験になります。")
+    if exam:
+        for other, prints in store.load(store.home() / "learned.json", {}).items():
+            if same([Counter(p) for p in prints]):
+                raise SystemExit(f"今の決まり帳には、同じ編集（「{other}」）から数えた決まりが入っています。別の案件を試験にしてください。")
+
+
+def _count(where: Path, finish_only: bool) -> None:
+    """案件の表から、癖の数を取り直す。"""
+    seqs, docs = ([store.load(f) for f in sorted(where.glob(p))] for p in ("final_*.json", "ae_*.json"))
+    base = store.load(where / "rough.json")
+    if not seqs and not docs:
+        return
+    parts = [measure.own_part(measure.premiere(s), base) if finish_only else measure.premiere(s) for s in seqs]
+    parts += [measure.after_effects(d) for d in docs]
+    if base and seqs:
+        parts.append(measure.finishing(base, seqs[0]))
+    names = measure.names_used(seqs, docs, base if finish_only else None)
+    store.save(where / "measures.json", {"v": measure.VERSION, "metrics": measure.merge(parts), "names": names})
+
+
+def learn() -> tuple[int, int, int]:
+    """学習の案件を全部数え直して、決まりの下書きを作る。どの編集から数えたかも残す（後で試験に使わせないため）。"""
+    used = {}
+    for name, job in store.projects().items():
+        if not job.get("exam"):
+            where = store.home() / "tables" / name
+            _count(where, bool(job.get("finish_only")))
+            used[name] = [dict(p) for p in _job_prints(where)]
+    done = rules.draft()
+    if any(r["source"] in ("数えた", "AIの観察") and r.get("edited") for r in rules.all_rules()):
+        # 書き直した決まりは、消した案件から来ているかもしれない
+        used = {**store.load(store.home() / "learned.json", {}), **used}
+    store.save(store.home() / "learned.json", used)
+    return done
 
 
 def add(name: str, final: list[str], rough: str, ae: list[str], genre: str, exam: bool, finish_only: bool = False) -> dict:
@@ -118,6 +156,9 @@ def add(name: str, final: list[str], rough: str, ae: list[str], genre: str, exam
         raise SystemExit(f"同じファイルを「{same[0]}」でも使っています。学習と試験に同じ物を使うと、答えを見た試験になります。")
     refuse_overlap(name, exam, seqs + ([base] if base else []))
     where = store.home() / ("exam" if exam else "tables") / name
+    for f in where.glob("*.json"):
+        if f.name.startswith(("final_", "ae_", "rough")):
+            f.unlink()  # 同じ案件を足し直した時に、前の表を残さない
     if exam:
         store.save(where / "rough.json", base)
         store.save(where / "answer.json", seqs[0])
@@ -128,11 +169,7 @@ def add(name: str, final: list[str], rough: str, ae: list[str], genre: str, exam
             store.save(where / "rough.json", base)
         for i, d in enumerate(docs):
             store.save(where / f"ae_{i + 1}.json", d)
-        parts = [measure.own_part(measure.premiere(s), base) if finish_only else measure.premiere(s) for s in seqs]
-        parts += [measure.after_effects(d) for d in docs]
-        if base:
-            parts.append(measure.finishing(base, seqs[0]))
-        store.save(where / "measures.json", {"metrics": measure.merge(parts), "names": measure.names_used(seqs, docs, base if finish_only else None)})
+        _count(where, finish_only)
     files = [split(r)[0] for r in final] + ([split(rough)[0]] if rough else []) + [split(a)[0] for a in ae]
     jobs[name] = {"label": label, "finish_only": finish_only, "files": files, "genre": genre, "exam": exam, "rough": bool(rough), "final": len(final), "ae": len(ae)}
     store.save_projects(jobs)

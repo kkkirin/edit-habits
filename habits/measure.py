@@ -41,6 +41,7 @@ METRICS: dict[str, tuple[str, str, str, str]] = {
     "ae_multi": ("ae", "rate", "AEの1つの層で、2種類以上を同時に動かす割合", ""),
     "ae_expression": ("ae", "rate", "AEの層にエクスプレッションを使う割合", ""),
 }
+VERSION = 2  # 数え方を変えたら上げる。古い数は、learn が元の表から数え直す
 MOVES = {"ADBE Position", "ADBE Position_0", "ADBE Position_1", "ADBE Scale", "ADBE Rotate Z"}
 
 
@@ -125,8 +126,14 @@ def finishing(rough: dict, final: dict) -> dict:
         out["keep_part"] = {"n": d["same_part"], "d": d["pictures"], "ex": []}
         out["add_zoom"] = rate(touched("zoom"), d["pictures"])
         out["change_frame"] = rate(touched("transform"), d["pictures"])
-        added = ex("transition")
-        out["add_transition"] = rate(at(added), max(len(added), len(roles.shots(rough)) - 1, 1))
+        joints = [x[1] for x, y in zip(roles.shots(rough), roles.shots(rough)[1:]) if x[1] == y[0]]
+        if joints:
+            hit = {}
+            for o in ex("transition"):
+                near = min(joints, key=lambda f: abs(f - o["at"]))
+                if abs(near - o["at"]) <= 12:
+                    hit[near] = o
+            out["add_transition"] = rate(at(list(hit.values())), len(joints))
     if final["sec"] >= 5:
         out["add_picture"] = dist([len(ex("insert")) / (final["sec"] / 60)])
         out["add_text"] = dist([len(ex("text_add")) / (final["sec"] / 60)])
@@ -196,8 +203,7 @@ def after_effects(doc: dict) -> dict:
     return out
 
 
-def names_used(seqs: list[dict], docs: list[dict], given: dict | None = None) -> dict:
-    """よく使う書体・エフェクト・重ね方。数ではなく、名前の一覧。given は、人からもらった粗編（元からある物を外す）。"""
+def _names(seqs: list[dict], docs: list[dict]) -> tuple[Counter, Counter, Counter]:
     fonts, fx, blend = Counter(), Counter(), Counter()
     for s in seqs:
         for _, c in roles.live(s):
@@ -213,10 +219,15 @@ def names_used(seqs: list[dict], docs: list[dict], given: dict | None = None) ->
                 fx.update("AE:" + (e["n"] or e["m"] or "?") for e in layer.get("fx", []))
                 if layer.get("blend"):
                     blend["AE:" + layer["blend"]] += 1
+    return fonts, fx, blend
+
+
+def names_used(seqs: list[dict], docs: list[dict], given: dict | None = None) -> dict:
+    """よく使う書体・エフェクト・重ね方。数ではなく、名前の一覧。given は、人からもらった粗編（元からある物を外す）。"""
+    fonts, fx, blend = _names(seqs, docs)
     if given:
-        theirs = names_used([given], [])
-        for count, key in ((fonts, "fonts"), (fx, "effects"), (blend, "blend")):
-            for n, _ in theirs[key]:
+        for count, theirs in zip((fonts, fx, blend), _names([given], [])):
+            for n in theirs:
                 count.pop(n, None)
     return {"fonts": fonts.most_common(12), "effects": fx.most_common(20), "blend": blend.most_common(8)}
 

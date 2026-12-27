@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
 from . import roles
@@ -56,12 +57,18 @@ def _match(a: list[dict], b: list[dict]) -> list[tuple[int, int]]:
     def key(c: dict) -> tuple:
         return c["name"], c["in"], c["e"] - c["s"], c.get("speed", 1), _move_keys(c)
 
-    def value(p: tuple, q: tuple, x: dict, y: dict) -> int:
-        if p[0] != q[0] or (not _loose(x) and _overlap(x, y) <= 0):
+    ka, kb, pairs = [key(c) for c in a], [key(c) for c in b], []
+    sa, sb, la = [_span(c) for c in a], [_span(c) for c in b], [_loose(c) for c in a]
+
+    def value(i: int, j: int) -> int:
+        """組にしてよい度合い。ぴったり同じ物は、近い物をいくつ組にするより優先する。"""
+        p, q = ka[i], kb[j]
+        if p[0] != q[0] or (not la[i] and (sb[j][1] <= sa[i][0] or sb[j][0] >= sa[i][1])):
             return 0
+        if p == q:
+            return 1000
         return 10 + 3 * (p[1] == q[1]) + 3 * (p[2] == q[2]) + (p[3] == q[3]) + 2 * (p[4] == q[4])
 
-    ka, kb, pairs = [key(c) for c in a], [key(c) for c in b], []
     lo, hi_a, hi_b = 0, len(a), len(b)
     while lo < min(hi_a, hi_b) and ka[lo] == kb[lo]:
         pairs.append((lo, lo))
@@ -75,7 +82,7 @@ def _match(a: list[dict], b: list[dict]) -> list[tuple[int, int]]:
     wide = hi_b - lo + 1
     prev, steps = [0] * wide, []
     for i in range(lo, hi_a):
-        got = {j - lo: v for j in where[ka[i][0]] if (v := value(ka[i], kb[j], a[i], b[j]))}
+        got = {j - lo: v for j in where[ka[i][0]] if (v := value(i, j))}
         row, step = [0] * wide, bytearray(wide)
         for j in range(1, wide):
             best, how = (prev[j], 1) if prev[j] >= row[j - 1] else (row[j - 1], 2)
@@ -96,9 +103,12 @@ def _match(a: list[dict], b: list[dict]) -> list[tuple[int, int]]:
         else:
             j -= 1
     left_a, left_b = set(range(len(a))) - {i for i, _ in pairs}, set(range(len(b))) - {j for _, j in pairs}
-    rest = [(-value(ka[i], kb[j], a[i], b[j]), abs(a[i]["s"] - b[j]["s"]), i, j) for j in left_b for i in left_a if ka[i][0] == kb[j][0]]
-    for v, _, i, j in sorted(rest):
-        if v and i in left_a and j in left_b:
+    names = defaultdict(list)
+    for i in left_a:
+        names[ka[i][0]].append(i)
+    rest = [(-v, abs(a[i]["s"] - b[j]["s"]), i, j) for j in left_b for i in names[kb[j][0]] if (v := value(i, j))]
+    for _, _, i, j in sorted(rest):
+        if i in left_a and j in left_b:
             left_a.remove(i)
             left_b.remove(j)
             pairs.append((i, j))
@@ -110,17 +120,24 @@ def _words_of(c: dict) -> str:
 
 
 def _match_words(a: list[dict], b: list[dict], to_rough) -> list[tuple[int, int]]:
-    """文字を組にする。同じ文が先、次に同じ時間に出ている同じ種類の物。"""
-    rows = []
+    """文字を組にする。同じ時間に出ている同じ文、同じ時間の別の文（書きかえ）、離れた所の同じ文、の順。"""
+    when = [(to_rough(y["s"]), to_rough(y["s"]) + y["e"] - y["s"]) for y in b]
+    same, rows = defaultdict(list), []
     for i, x in enumerate(a):
-        for j, y in enumerate(b):
-            if x["kind"] != y["kind"]:
-                continue
-            s, e = to_rough(y["s"]), to_rough(y["s"]) + y["e"] - y["s"]
-            if _words_of(x) == _words_of(y):
-                rows.append((0, abs(x["s"] - s) + abs(x["e"] - e), i, j))
-            elif min(x["e"], e) - max(x["s"], s) > 0.5 * min(x["e"] - x["s"], e - s):
-                rows.append((1, abs(x["s"] - s) + abs(x["e"] - e), i, j))
+        same[(x["kind"], _words_of(x))].append(i)
+    order = sorted(range(len(a)), key=lambda i: a[i]["s"])
+    starts, longest = [a[i]["s"] for i in order], max((x["e"] - x["s"] for x in a), default=0)
+
+    def far(i: int, j: int) -> int:
+        return abs(a[i]["s"] - when[j][0]) + abs(a[i]["e"] - when[j][1])
+
+    for j, y in enumerate(b):
+        s, e = when[j]
+        for i in order[bisect_left(starts, s - longest) : bisect_left(starts, e)]:
+            x = a[i]
+            if x["kind"] == y["kind"] and min(x["e"], e) - max(x["s"], s) > 0.5 * min(x["e"] - x["s"], e - s):
+                rows.append((0 if _words_of(x) == _words_of(y) else 1, far(i, j), i, j))
+        rows += [(2, far(i, j), i, j) for i in same[(y["kind"], _words_of(y))]]
     used_a, used_b, pairs = set(), set(), []
     for _, _, i, j in sorted(rows):
         if i not in used_a and j not in used_b:
@@ -150,14 +167,12 @@ def compare(rough: dict, final: dict) -> dict:
     ops: list[dict] = []
     same_length = same_part = 0
     shift = sorted((b[j]["s"], a[i]["s"] - b[j]["s"]) for i, j in pairs)
+    shift_at = [s for s, _ in shift]
 
     def to_rough(f: int) -> int:
         """完成版のコマを、いちばん近い前の素材のずれを使って、粗編のコマに直す。"""
-        d = 0
-        for s, move in shift:
-            if s > f:
-                break
-            d = move
+        k = bisect_right(shift_at, f)
+        d = shift[k - 1][1] if k else 0
         return min(max(0, f + d), rough["end"])
 
     def add(op: str, at: int, what: str, of: int | None = None) -> None:
@@ -184,6 +199,18 @@ def compare(rough: dict, final: dict) -> dict:
             add("trim", x["s"], y["name"], i)
         changes(x, y, x["s"], i)
     used_a, used_b = {i for i, _ in pairs}, {j for _, j in pairs}
+    pieces = defaultdict(list)
+    for i, j in pairs:
+        pieces[i].append(b[j])
+
+    def split_of(i: int, y: dict) -> bool:
+        """元の1本を割った残りか。同じ所をもう一度使った物は、割ったのではなく、新しく足した絵。"""
+        x, there = a[i], pieces[i]
+        if _loose(x):
+            return sum(c["e"] - c["s"] for c in there) + y["e"] - y["s"] <= x["e"] - x["s"]
+        low, high = _span(y)
+        return _overlap(x, y) > 0 and all(_overlap(c, y) <= 0.5 * (high - low) for c in there)
+
     for i, x in enumerate(a):
         if i not in used_a:
             add("delete", x["s"], x["name"], i)
@@ -191,8 +218,10 @@ def compare(rough: dict, final: dict) -> dict:
         if j in used_b:
             continue
         at = to_rough(y["s"])
-        parents = [(-_overlap(x, y), abs(x["s"] - at), i) for i, x in enumerate(a) if x["name"] == y["name"] and (_loose(x) or _overlap(x, y) > 0)]
+        parents = [(-_overlap(x, y), abs(x["s"] - at), i) for i, x in enumerate(a) if x["name"] == y["name"] and split_of(i, y)]
         of = min(parents)[2] if parents else None
+        if of is not None:
+            pieces[of].append(y)
         add("insert" if of is None else "cut", at, y["name"], of)
         changes(None if of is None else a[of], y, at, of)
     wa, wb = roles.words(rough), roles.words(final)

@@ -103,10 +103,12 @@ def transitions(seq: dict) -> list[tuple[int, dict]]:
 
 
 def _hides(c: dict) -> bool:
-    """下の絵を隠す絵。透ける物（重ね方・不透明度・透過のある画像）と、端に置いた小窓は、隠さないとみなす。"""
+    """下の絵を隠す絵。透ける物（重ね方・不透明度・透過のある画像）と小窓は、隠さないとみなす。
+    素材の大きさは分からないので、小窓は「真ん中に無い」か「40％より小さい」で見分ける（4K素材を50％で置いた物は全面とみなす）。"""
     if c.get("blend") or opacity(c) not in (None, 100, 100.0) or ALPHA.search(c.get("name") or ""):
         return False
-    return motion(c).get("pos", [0.5, 0.5]) == [0.5, 0.5]
+    size = motion(c).get("scale", 100.0)
+    return motion(c).get("pos", [0.5, 0.5]) == [0.5, 0.5] and (isinstance(size, dict) or size >= 40)
 
 
 def picture_transitions(seq: dict) -> list[dict]:
@@ -119,7 +121,12 @@ def picture_transitions(seq: dict) -> list[dict]:
         return any((i, cut + d) in where for d in (-1, 0, 1))
 
     def hidden(i: int, x: dict) -> bool:
-        return any(k > i and c["s"] <= x["s"] and x["e"] <= c["e"] and _hides(c) for k, c in pics)
+        at = x["s"]
+        for s, e in sorted((c["s"], c["e"]) for k, c in pics if k > i and c["e"] > x["s"] and c["s"] < x["e"] and _hides(c)):
+            if s > at:
+                return False
+            at = max(at, e)
+        return at >= x["e"]
 
     return [x for i, x in transitions(seq) if near(ends, i, x["cut"]) and near(starts, i, x["cut"]) and not hidden(i, x)]
 

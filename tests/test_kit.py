@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -116,6 +117,33 @@ class Comparing(unittest.TestCase):
         self.assertEqual({o for o, _ in self.ops(a, b)}, {"trim", "cut"})
 
 
+    def test_swapped_clips_are_not_changed(self):
+        x, y = clip("a.mov", 0, 100), clip("a.mov", 100, 200, 30, **zoom(100, 110, 50))
+        self.assertEqual(self.ops(seq([x, y]), seq([{**y, "s": 0, "e": 100}, {**x, "s": 100, "e": 200}])), [])
+
+    def test_same_part_used_again_is_a_new_picture(self):
+        a = seq([clip("a.mov", 0, 200)])
+        b = seq([clip("a.mov", 0, 200), clip("a.mov", 200, 400, **zoom(100, 110, 50))])
+        self.assertEqual({o for o, _ in self.ops(a, b)}, {"insert", "zoom"})
+        self.assertEqual(measure.finishing(a, b)["add_zoom"]["n"], 0)
+
+    def test_rewritten_captions_are_edits(self):
+        a, b = seq([clip("a.mov", 0, 200)]), seq([clip("a.mov", 0, 200)])
+        a["cap"] = [{"s": 0, "e": 40, "t": "A"}, {"s": 50, "e": 90, "t": "B"}]
+        b["cap"] = [{"s": 0, "e": 40, "t": "B"}, {"s": 50, "e": 90, "t": "C"}]
+        self.assertEqual(self.ops(a, b), [("text_edit", 0), ("text_edit", 50)])
+
+    def test_long_edit_is_compared_quickly(self):
+        a = seq([clip("カメラ", i * 50, i * 50 + 50, i * 60) for i in range(900)])
+        b = seq([clip("カメラ", i * 45, i * 45 + 45, i * 60 + 2) for i in range(900)])
+        a["cap"] = [{"s": i * 50, "e": i * 50 + 40, "t": f"字{i}"} for i in range(900)]
+        b["cap"] = [{"s": i * 45, "e": i * 45 + 40, "t": f"字{i}"} for i in range(900)]
+        start = time.perf_counter()
+        d = diff.compare(a, b)
+        self.assertEqual({o["op"] for o in d["ops"]}, {"trim"})
+        self.assertLess(time.perf_counter() - start, 8)
+
+
 class Measuring(unittest.TestCase):
     def test_rates(self):
         s = seq(
@@ -167,6 +195,23 @@ class Measuring(unittest.TestCase):
         m = measure.premiere(s)
         self.assertEqual((m["pic_transition"]["n"], m["text_fade"]["n"]), (0, 0))
 
+    def test_dissolve_under_two_joined_clips_and_a_small_window(self):
+        tr = [{"n": "ディゾルブ", "s": 45, "e": 55, "cut": 50}]
+        low = [clip("a.mov", 0, 50), clip("b.mov", 50, 100)]
+        self.assertEqual(roles.picture_transitions(seq(low, [clip("c.mov", 0, 50), clip("d.mov", 50, 100)], trans=tr)), [])
+        small = {"fx": [{"m": "AE.ADBE Motion", "n": "モーション", "p": {"scale": 25.0}}]}
+        self.assertEqual(len(roles.picture_transitions(seq(low, [clip("c.mov", 0, 100, **small)], trans=tr))), 1)
+
+    def test_joint_made_by_a_new_picture_is_not_a_joint_of_the_rough(self):
+        tr = [{"n": "ディゾルブ", "s": 95, "e": 105, "cut": 100}]
+        m = measure.finishing(seq([clip("a.mov", 0, 100)]), seq([clip("a.mov", 0, 100), clip("n.mov", 100, 200)], trans=tr))
+        self.assertNotIn("add_transition", m)
+
+    def test_names_from_the_given_rough_are_all_removed(self):
+        fx = {"fx": [{"m": f"FX{i}", "n": f"効果{i}"} for i in range(21)]}
+        s = seq([clip("a.mov", 0, 50, **fx)])
+        self.assertEqual(measure.names_used([s], [], s)["effects"], [])
+
     def test_cuts_of_someone_else_are_not_learned(self):
         a = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("c.mov", 100, 150)])
         b = seq(a["V"][0]["clips"], [text("題", 10, 40)])
@@ -191,7 +236,7 @@ class Rules(Home):
     def test_learn_keeps_hand_edited_rule(self):
         store.save_projects({f"p{i}": {"files": []} for i in range(3)})
         for i in range(3):
-            store.save(store.home() / "tables" / f"p{i}" / "measures.json", {"metrics": {"pic_transition": {"n": 0, "d": 50, "ex": []}}, "names": {}})
+            store.save(store.home() / "tables" / f"p{i}" / "measures.json", {"v": measure.VERSION, "metrics": {"pic_transition": {"n": 0, "d": 50, "ex": []}}, "names": {}})
         rules.draft()
         rule = rules.all_rules()[0]
         self.assertIn("ほぼ0", rule["do"])
@@ -209,6 +254,21 @@ class Rules(Home):
         r = rules.draft_one("keep_length", {f"p{i}": {"n": n, "d": 100, "ex": []} for i, n in enumerate((78, 87, 82))})
         self.assertIn("78%〜87%。この幅", r["do"])
         self.assertEqual(r["confidence"], "中")
+
+    def test_a_handful_is_not_stated_as_a_rule(self):
+        r = rules.draft_one("still_move", {f"p{i}": {"n": 1, "d": 2, "ex": []} for i in range(3)})
+        self.assertIn("決まりとしては使わない", r["do"])
+        self.assertEqual(r["confidence"], "低")
+
+    def test_old_counts_are_counted_again(self):
+        made = demo.make_editor(self.dir, 1)
+        jobs.add("学習", [str(made["案件1"][1])], str(made["案件1"][0]), [], "", False)
+        p = store.home() / "tables" / "学習" / "measures.json"
+        store.save(p, {"metrics": {"add_text": {"n": 5, "d": 1, "ex": []}}, "names": {}})
+        with self.assertRaises(SystemExit):
+            rules.collect()
+        self.assertEqual(jobs.learn()[2], 1)
+        self.assertIn("values", store.load(p)["metrics"]["add_text"])
 
     def test_two_jobs_are_always_low(self):
         r = rules.draft_one("pic_transition", {"a": {"n": 0, "d": 99, "ex": []}, "b": {"n": 0, "d": 99, "ex": []}})
@@ -303,6 +363,26 @@ class Files(Home):
         copies = [shutil.copy(p, self.dir / f"別名_{p.name}") for p in (rough, final)]
         with self.assertRaises(SystemExit):
             jobs.add("試験", [str(copies[1])], str(copies[0]), [], "", True)
+
+    def test_learned_job_cannot_be_examined_after_removal(self):
+        rough, final, _ = demo.make_editor(self.dir, 1)["案件1"]
+        jobs.add("学習", [str(final)], str(rough), [], "", False)
+        jobs.learn()
+        store.save_projects({})
+        with self.assertRaises(SystemExit):
+            jobs.add("試験", [str(final)], str(rough), [], "", True)
+        jobs.learn()  # 数え直して、決まり帳から消えれば使える
+        jobs.add("試験", [str(final)], str(rough), [], "", True)
+
+    def test_overlap_counts_repeats(self):
+        def job(letters: str) -> dict:
+            return seq([clip(f"{x}.mov", i * 50, i * 50 + 50) for i, x in enumerate(letters)])
+
+        store.save(store.home() / "tables" / "P" / "final_1.json", job("AAAAABC"))
+        store.save_projects({"P": {"files": []}})
+        jobs.refuse_overlap("E", True, [job("DDDDDBC")])
+        with self.assertRaises(SystemExit):
+            jobs.refuse_overlap("E", True, [job("AAAAADE")])
 
     def test_names_that_share_a_folder_are_refused(self):
         made = demo.make_editor(self.dir, 2)
