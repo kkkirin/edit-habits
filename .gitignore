@@ -1,0 +1,12 @@
+# 自分の編集データから作った物は、絶対に公開しない
+my/
+*.prproj
+*.aep
+*.mp4
+*.mov
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.env
+*.tmp
