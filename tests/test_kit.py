@@ -254,6 +254,12 @@ class Exam(Home):
         r = subprocess.run([sys.executable, str(ROOT / "kit.py"), "remove", "企業 紹介"], capture_output=True, text=True, encoding="utf-8", env=env)
         self.assertEqual((r.returncode, store.projects()), (0, {}), r.stdout + r.stderr)
 
+    def test_result_says_so_when_it_only_stopped_adding(self):
+        self.start()
+        exam.submit("E", "with", self.plan([]))
+        exam.submit("E", "without", self.plan([{"op": "zoom", "at": 0}, {"op": "zoom", "at": 50}]))
+        self.assertIn("足しすぎを止めた事", exam.score("E")["result"])
+
     def test_changed_plan_is_not_scored(self):
         self.start()
         exam.submit("E", "with", self.plan([]))
