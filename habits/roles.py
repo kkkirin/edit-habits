@@ -6,7 +6,9 @@ from collections import defaultdict
 
 TEXT_IMAGE = re.compile(r"telop|テロップ|字幕|肩書|caption|subtitle|lower.?third|title|タイトル|logo|ロゴ", re.I)
 STILL = re.compile(r"\.(jpe?g|png|psd|ai|tiff?|bmp|gif|heic|webp)$", re.I)
-ALPHA = re.compile(r"\.(png|psd|ai|gif|webp|aep)\b", re.I)
+OPAQUE = re.compile(r"\.(mp4|m4v|mts|m2ts|mpe?g|wmv|jpe?g|bmp)$", re.I)
+SEE_THROUGH = re.compile(r"key|キー|crop|クロップ|matte|マット|mask|マスク|wipe|ワイプ", re.I)
+DISSOLVE = re.compile(r"ディゾルブ|フェード|dissolve|fade", re.I)
 AE_LINK = re.compile(r"\.aep\b", re.I)
 
 
@@ -103,44 +105,52 @@ def transitions(seq: dict) -> list[tuple[int, dict]]:
 
 
 def _hides(c: dict) -> bool:
-    """下の絵を隠す絵。透ける物（重ね方・不透明度・透過のある画像）と小窓は、隠さないとみなす。
-    素材の大きさは分からないので、小窓は「真ん中に無い」か「40％より小さい」で見分ける（4K素材を50％で置いた物は全面とみなす）。"""
-    if c.get("blend") or opacity(c) not in (None, 100, 100.0) or ALPHA.search(c.get("name") or ""):
+    """下の絵を、確かに隠す絵。透過を持てない形式（mp4・jpg など）で、抜き・切り抜き・重ね方・不透明度・小窓のどれも無い物だけ。
+    .mov や入れ子は透けている事があり、ファイルからは分からないので、隠すとみなさない。"""
+    if not OPAQUE.search(c.get("name") or "") or c.get("blend") or opacity(c) not in (None, 100, 100.0):
+        return False
+    if any(SEE_THROUGH.search(f"{f['m']} {f['n']}") for f in c.get("fx", [])):
         return False
     size = motion(c).get("scale", 100.0)
     return motion(c).get("pos", [0.5, 0.5]) == [0.5, 0.5] and (isinstance(size, dict) or size >= 40)
 
 
-def picture_transitions(seq: dict) -> list[dict]:
-    """両側に絵があり、上の絵に隠れていないつなぎだけ（字や1枚だけの出し入れは数えない）。"""
+def _hidden(pics: list[tuple[int, dict]], i: int, a: int, b: int) -> bool:
+    """i 段の a〜b コマが、上の段の絵で全部隠れているか。"""
+    at = a
+    for s, e in sorted((c["s"], c["e"]) for k, c in pics if k > i and c["e"] > a and c["s"] < b and _hides(c)):
+        if s > at:
+            return False
+        at = max(at, e)
+    return at >= b
+
+
+def joints(seq: dict) -> list[tuple[int, int]]:
+    """同じ段で絵と絵がじかに隣り合う、見えている切れ目 [(段, コマ)]。"""
     pics = pictures(seq)
-    ends = {(i, c["e"]) for i, c in pics}
-    starts = {(i, c["s"]) for i, c in pics}
-
-    def near(where: set, i: int, cut: int) -> bool:
-        return any((i, cut + d) in where for d in (-1, 0, 1))
-
-    def hidden(i: int, x: dict) -> bool:
-        at = x["s"]
-        for s, e in sorted((c["s"], c["e"]) for k, c in pics if k > i and c["e"] > x["s"] and c["s"] < x["e"] and _hides(c)):
-            if s > at:
-                return False
-            at = max(at, e)
-        return at >= x["e"]
-
-    return [x for i, x in transitions(seq) if near(ends, i, x["cut"]) and near(starts, i, x["cut"]) and not hidden(i, x)]
+    starts = {(i, c["s"] + d) for i, c in pics for d in (-1, 0, 1)}
+    return sorted({(i, c["e"]) for i, c in pics if (i, c["e"]) in starts and not _hidden(pics, i, c["e"] - 1, c["e"] + 1)})
 
 
-def fades_alone(seq: dict, i: int, c: dict) -> bool:
-    """この絵の頭か尻に、隣の絵とつながらない（片側だけの）つなぎが付いているか。"""
-    track = next(t for t in seq["V"] if t["i"] == i)
-    clips = [x for x in track["clips"] if x is not c and not x.get("off")]
-    for x in track.get("tr", []):
-        head = abs(x["cut"] - c["s"]) <= 1 or x["s"] == c["s"]
-        tail = abs(x["cut"] - c["e"]) <= 1 or x["e"] == c["e"]
-        if (head and not any(abs(o["e"] - c["s"]) <= 1 for o in clips)) or (tail and not any(abs(o["s"] - c["e"]) <= 1 for o in clips)):
-            return True
-    return False
+def all_transitions(seq: dict) -> list[dict]:
+    """絵に付いた、見えているつなぎ。left・right は両側の絵（片側だけの出し入れなら、無い側は None）。"""
+    pics, out = pictures(seq), []
+    for i, x in transitions(seq):
+        left = next((c for k, c in pics if k == i and abs(c["e"] - x["cut"]) <= 1), None)
+        right = next((c for k, c in pics if k == i and abs(c["s"] - x["cut"]) <= 1), None)
+        if (left or right) and not _hidden(pics, i, x["s"], x["e"]):
+            out.append({**x, "i": i, "left": left, "right": right})
+    return out
+
+
+def picture_transitions(seq: dict) -> list[dict]:
+    """両側に絵があるつなぎだけ（字や1枚だけの出し入れは数えない）。"""
+    return [x for x in all_transitions(seq) if x["left"] and x["right"]]
+
+
+def faded_alone(seq: dict) -> set[int]:
+    """隣の絵とつながらずに、溶けて出るか消える絵（id の集まり）。"""
+    return {id(x["left"] or x["right"]) for x in all_transitions(seq) if not (x["left"] and x["right"]) and DISSOLVE.search(x["n"] or "")}
 
 
 def tc(frame: int, fps: float) -> str:

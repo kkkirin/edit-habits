@@ -101,7 +101,7 @@ def cmd_versions(a) -> int:
         if pick[0] >= rows[-1][0] * 0.98:
             print("この候補は、絵の本数がもう完成とほぼ同じです。粗編として渡された時点に近い、もっと前の版が無いかも見てください。")
     elif seq:
-        print(f"「{seq}」は、自動保存の中で長さや本数が変わっていません。途中でシーケンスの名前が変わったかもしれないので、::以下を省いて試してください。それでも無ければ、粗編のファイルを探してください。")
+        print(f"「{seq}」の粗編の候補は、自動保存の中に見つかりません（完成に近い長さの版が、最後の版と同じ物だけ）。途中でシーケンスの名前が変わったかもしれないので、::以下を省いて試してください。それでも無ければ、粗編のファイルを探してください。")
     return 0
 
 
@@ -137,7 +137,7 @@ def cmd_remove(a) -> int:
     name = store.find(a.name, jobs)
     if name is None:
         raise SystemExit(f"案件「{a.name}」がありません。ある物：{'、'.join(jobs) or 'なし'}")
-    if store.safe_name(a.name) != name:
+    if a.name.strip() not in (name, jobs[name].get("label", name)):
         raise SystemExit(f"「{a.name}」はありません。「{jobs[name].get('label', name)}」の事なら、その名前で指定してください。")
     job = jobs.pop(name)
     target = store.home() / ("exam" if job.get("exam") else "tables") / name

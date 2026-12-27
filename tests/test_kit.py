@@ -191,16 +191,17 @@ class Measuring(unittest.TestCase):
         self.assertEqual((m["n"], m["d"]), (0, 3))
 
     def test_hidden_dissolve_is_not_counted(self):
-        s = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("d.mov", 100, 200)], [clip("c.mov", 25, 75)], [text("題", 45, 70)], trans=[{"n": "ディゾルブ", "s": 45, "e": 55, "cut": 50}])
+        s = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100), clip("d.mov", 100, 200)], [clip("c.mp4", 25, 75)], [text("題", 45, 70)], trans=[{"n": "ディゾルブ", "s": 45, "e": 55, "cut": 50}])
         m = measure.premiere(s)
         self.assertEqual((m["pic_transition"]["n"], m["text_fade"]["n"]), (0, 0))
 
     def test_dissolve_under_two_joined_clips_and_a_small_window(self):
         tr = [{"n": "ディゾルブ", "s": 45, "e": 55, "cut": 50}]
         low = [clip("a.mov", 0, 50), clip("b.mov", 50, 100)]
-        self.assertEqual(roles.picture_transitions(seq(low, [clip("c.mov", 0, 50), clip("d.mov", 50, 100)], trans=tr)), [])
+        self.assertEqual(roles.picture_transitions(seq(low, [clip("c.mp4", 0, 50), clip("d.mp4", 50, 100)], trans=tr)), [])
+        self.assertEqual(len(roles.picture_transitions(seq(low, [clip("透過.mov", 0, 100)], trans=tr))), 1)
         small = {"fx": [{"m": "AE.ADBE Motion", "n": "モーション", "p": {"scale": 25.0}}]}
-        self.assertEqual(len(roles.picture_transitions(seq(low, [clip("c.mov", 0, 100, **small)], trans=tr))), 1)
+        self.assertEqual(len(roles.picture_transitions(seq(low, [clip("c.mp4", 0, 100, **small)], trans=tr))), 1)
 
     def test_joint_made_by_a_new_picture_is_not_a_joint_of_the_rough(self):
         tr = [{"n": "ディゾルブ", "s": 95, "e": 105, "cut": 100}]
@@ -211,13 +212,35 @@ class Measuring(unittest.TestCase):
         s = seq([clip("a.mov", 0, 200)], [clip("b.mov", 20, 80), clip("c.mov", 100, 150)], [clip("入れ子", 0, 40, speed=3) | {"kind": "nest"}])
         s["V"][1]["tr"] = [{"n": "ディゾルブ", "s": 72, "e": 80, "cut": 80}]
         m = measure.premiere(s)
-        self.assertEqual((m["pic_fade"]["n"], m["pic_fade"]["d"], m["pic_transition"]["n"]), (1, 3, 0))
+        self.assertEqual((m["pic_fade"]["n"], m["pic_fade"]["d"]), (1, 3))
+        self.assertNotIn("pic_transition", m)  # 隣り合う絵が無いので、数えない
         self.assertEqual((m["speed_change"]["n"], m["speed_change"]["d"]), (1, 4))
 
     def test_added_effect_is_counted(self):
         a = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100)])
         b = seq([clip("a.mov", 0, 50, fx=[{"m": "Noise", "n": "ノイズ"}]), clip("b.mov", 50, 100)])
         self.assertEqual((measure.finishing(a, b)["add_effect"]["n"], measure.finishing(a, b)["add_effect"]["d"]), (1, 2))
+
+    def test_joint_of_the_rough_is_told_by_the_clips_on_both_sides(self):
+        a = seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100)])
+        tr = [{"n": "ディゾルブ", "s": 45, "e": 55, "cut": 50}]
+        new = measure.finishing(a, seq([clip("a.mov", 0, 50), clip("x.mov", 50, 80), clip("b.mov", 80, 130)], trans=tr))
+        old = measure.finishing(a, seq([clip("a.mov", 0, 50), clip("b.mov", 50, 100)], trans=tr))
+        self.assertEqual((new["add_transition"]["n"], old["add_transition"]["n"], old["add_transition"]["d"]), (0, 1, 1))
+
+    def test_one_sided_fade_counts_in_the_exam_but_not_when_hidden(self):
+        a = seq([clip("a.mov", 0, 200)], [clip("b.mov", 20, 80)])
+        b = seq([clip("a.mov", 0, 200)], [clip("b.mov", 20, 80)])
+        b["V"][1]["tr"] = [{"n": "ディゾルブ", "s": 72, "e": 80, "cut": 80}]
+        self.assertEqual([o["op"] for o in diff.compare(a, b)["ops"]], ["transition"])
+        b["V"].append({"i": 2, "clips": [clip("c.mp4", 0, 200)], "tr": []})
+        self.assertEqual(measure.premiere(b)["pic_fade"]["n"], 0)
+
+    def test_effect_on_a_copy_is_not_on_the_original(self):
+        a, noise = seq([clip("a.mov", 0, 50)]), {"fx": [{"m": "Noise", "n": "ノイズ"}]}
+        for first, second in ((noise, {}), ({}, noise)):
+            b = seq([clip("a.mov", 0, 50, **first), clip("a.mov", 50, 100, **second)])
+            self.assertEqual(measure.finishing(a, b)["add_effect"]["n"], 0)
 
     def test_names_from_the_given_rough_are_all_removed(self):
         fx = {"fx": [{"m": f"FX{i}", "n": f"効果{i}"} for i in range(21)]}
@@ -320,7 +343,7 @@ class Exam(Home):
         self.start()
         name = store.safe_name("企業 紹介")
         (store.home() / "exam" / "E").rename(store.home() / "exam" / name)
-        store.save_projects({name: {"exam": True, "files": []}})
+        store.save_projects({name: {"label": "企業 紹介", "exam": True, "files": []}})
         self.assertEqual(len(exam.brief("企業 紹介", "")), 2)
         env = {**os.environ, "EDIT_HABITS_HOME": str(store.home()), "PYTHONUTF8": "1"}
         r = subprocess.run([sys.executable, str(ROOT / "kit.py"), "remove", "企業 紹介"], capture_output=True, text=True, encoding="utf-8", env=env)
@@ -342,6 +365,13 @@ class Exam(Home):
         r = exam.score("E")["result"]
         self.assertIn("大きくは変わらない", r)
         self.assertNotIn("足しすぎを止めた", r)
+
+    def test_result_says_when_doing_nothing_was_closer(self):
+        self.start()
+        store.save(store.home() / "exam" / "E" / "answer.json", store.load(store.home() / "exam" / "E" / "rough.json"))
+        exam.submit("E", "with", self.plan([{"op": "zoom", "at": 0}]))
+        exam.submit("E", "without", self.plan([{"op": "zoom", "at": 0}, {"op": "zoom", "at": 50}]))
+        self.assertIn("何もしない場合より遠い", exam.score("E")["result"])
 
     def test_changed_plan_is_not_scored(self):
         self.start()
@@ -397,6 +427,24 @@ class Files(Home):
         jobs.learn()  # 数え直して、決まり帳から消えれば使える
         jobs.add("試験", [str(final)], str(rough), [], "", True)
 
+    def test_replaced_job_is_still_remembered_by_edited_rules(self):
+        made = demo.make_editor(self.dir, 2)
+        jobs.add("A", [str(made["案件1"][1])], str(made["案件1"][0]), [], "", False)
+        jobs.learn()
+        rules.add({**rules.all_rules()[0], "do": "直した文"})
+        jobs.add("A", [str(made["案件2"][1])], str(made["案件2"][0]), [], "", False)
+        jobs.learn()
+        with self.assertRaises(SystemExit):
+            jobs.add("E", [str(made["案件1"][1])], str(made["案件1"][0]), [], "", True)
+
+    def test_remove_needs_the_same_name(self):
+        made = demo.make_editor(self.dir, 1)
+        jobs.add("A B", [str(made["案件1"][1])], "", [], "", False)
+        env = {**os.environ, "EDIT_HABITS_HOME": str(store.home()), "PYTHONUTF8": "1"}
+        for name, left in (("A/B", 1), ("a b", 1), ("A B", 0)):
+            subprocess.run([sys.executable, str(ROOT / "kit.py"), "remove", name], capture_output=True, env=env)
+            self.assertEqual(len(store.projects()), left, name)
+
     def test_overlap_counts_repeats(self):
         def job(letters: str) -> dict:
             return seq([clip(f"{x}.mov", i * 50, i * 50 + 50) for i, x in enumerate(letters)])
@@ -424,6 +472,7 @@ class Files(Home):
 
     def test_rough_is_the_first_whole_version(self):
         rows = [(0, 500.0), (90, 700.0), (95, 540.0), (100, 505.0), (120, 500.0)]
+        self.assertEqual(jobs.first_whole([(5, 110.0), (9, 100.0)]), (5, 110.0))
         self.assertEqual(jobs.first_whole(rows[1:]), (95, 540.0))
         self.assertIsNone(jobs.first_whole([(120, 500.0), (120, 500.0)]))
 

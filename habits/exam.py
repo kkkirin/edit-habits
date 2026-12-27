@@ -138,7 +138,9 @@ def score(name: str) -> dict:
         out["result"] = "決まり帳なしの方が、完成版に近い（決まりを見直す）"
     else:
         out["result"] = "はっきりした差は無い（回数と場所で、勝ち負けが分かれたか同じ）"
-    if "ありの方が" in out["result"] and a["gap"] >= out["nothing"]["gap"] * 0.8:
+    if a["gap"] > out["nothing"]["gap"]:
+        out["result"] += "。ただし、決まり帳ありでも、何もしない場合より遠い"
+    elif "ありの方が" in out["result"] and a["gap"] >= out["nothing"]["gap"] * 0.8:
         why = "（効いたのは主に、足しすぎを止めた事）" if b["over"] - a["over"] > b["under"] - a["under"] else ""
         out["result"] += "。ただし、何もしない場合と大きくは変わらない" + why
     store.save(where / "score.json", out)

@@ -62,7 +62,7 @@ def first_whole(rows: list[tuple]) -> tuple | None:
     """本編が最後までつながった最初の版。（本数, 秒, …）を古い順に受け取り、中身は見ずに長さだけで選ぶ。"""
     if not rows or not rows[-1][1]:
         return None
-    pick = next(r for r in rows if abs(r[1] / rows[-1][1] - 1) <= 0.1)
+    pick = next(r for r in rows if abs(r[1] - rows[-1][1]) <= rows[-1][1] * 0.1 + 0.05)
     return pick if pick[:2] != rows[-1][:2] else None
 
 
@@ -129,7 +129,8 @@ def learn() -> tuple[int, int, int]:
     done = rules.draft()
     if any(r["source"] in ("数えた", "AIの観察") and r.get("edited") for r in rules.all_rules()):
         # 書き直した決まりは、消した案件から来ているかもしれない
-        used = {**store.load(store.home() / "learned.json", {}), **used}
+        for name, prints in store.load(store.home() / "learned.json", {}).items():
+            used[name] = used.get(name, []) + [p for p in prints if p not in used.get(name, [])]
     store.save(store.home() / "learned.json", used)
     return done
 

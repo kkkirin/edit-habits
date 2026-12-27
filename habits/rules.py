@@ -64,7 +64,7 @@ def draft_one(key: str, per: dict[str, dict]) -> dict | None:
         steady = steady and not few
     else:
         q = {p: measure.quart(per[p]["values"]) for p in vals}
-        do = f"{label}は、{_num(lo, unit)}だった。1案件だけの数なので、目安" if k == 1 and hi else f"{label}は、0。指示が無ければ、足さない" if hi == 0 and key.startswith("add_") else f"{label}は、案件ごとの真ん中で {_num(lo, unit)}{'' if lo == hi else '〜' + _num(hi, unit)}。1つの数に決めず、似た案件の幅から選ぶ"
+        do = f"{label}は、{_num(lo, unit)}だった。1案件だけの数なので、目安" if k == 1 else f"{label}は、0。指示が無ければ、足さない" if hi == 0 and k >= 2 and key.startswith("add_") else f"{label}は、案件ごとの真ん中で {_num(lo, unit)}{'' if lo == hi else '〜' + _num(hi, unit)}。1つの数に決めず、似た案件の幅から選ぶ"
         count = "案件ごとの（4分の1・真ん中・4分の3）：" + "、".join(f"{p}（{_num(a, unit)}・{_num(b, unit)}・{_num(c, unit)}）" for p, (a, b, c) in q.items())
         evidence, odd = list(vals)[:6], []
         steady, few = hi <= max(lo, 1e-9) * 1.5, False

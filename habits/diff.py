@@ -55,7 +55,7 @@ def _match(a: list[dict], b: list[dict]) -> list[tuple[int, int]]:
     """絵を、並び順を守って組にする（全体が後ろへずれても、同じ素材を取り違えない）。残りは、使う所が近い物どうし。"""
 
     def key(c: dict) -> tuple:
-        return c["name"], c["in"], c["e"] - c["s"], c.get("speed", 1), _move_keys(c)
+        return c["name"], c["in"], c["e"] - c["s"], c.get("speed", 1), _move_keys(c), sorted(_effects(c))
 
     ka, kb, pairs = [key(c) for c in a], [key(c) for c in b], []
     sa, sb, la = [_span(c) for c in a], [_span(c) for c in b], [_loose(c) for c in a]
@@ -65,8 +65,8 @@ def _match(a: list[dict], b: list[dict]) -> list[tuple[int, int]]:
         p, q = ka[i], kb[j]
         if p[0] != q[0] or (not la[i] and (sb[j][1] <= sa[i][0] or sb[j][0] >= sa[i][1])):
             return 0
-        if p == q:
-            return 1000
+        if p[:5] == q[:5]:
+            return 1000 + (p[5] == q[5])
         return 10 + 3 * (p[1] == q[1]) + 3 * (p[2] == q[2]) + (p[3] == q[3]) + 2 * (p[4] == q[4])
 
     lo, hi_a, hi_b = 0, len(a), len(b)
@@ -162,8 +162,9 @@ def _effects(c: dict) -> set[str]:
 def compare(rough: dict, final: dict) -> dict:
     """返す物：ops＝直しの一覧（at は粗編のコマ、of は元になった粗編の絵の番号。新しい絵なら None）、
     pictures＝粗編の絵の本数、same_length・same_part＝そのうち、長さ・使う所がそのままの本数。"""
-    a, b = ([c for _, c in sorted(roles.pictures(s), key=lambda t: (t[1]["s"], t[0]))] for s in (rough, final))
-    pairs = _match(a, b)
+    rows = [sorted(roles.pictures(s), key=lambda t: (t[1]["s"], t[0])) for s in (rough, final)]
+    a, b = ([c for _, c in r] for r in rows)
+    pairs = paired = _match(a, b)
     ops: list[dict] = []
     same_length = same_part = 0
     shift = sorted((b[j]["s"], a[i]["s"] - b[j]["s"]) for i, j in pairs)
@@ -237,12 +238,16 @@ def compare(rough: dict, final: dict) -> dict:
     for j, y in enumerate(wb):
         if j not in used_b:
             add("text_add", to_rough(y["s"]), _words_of(y))
-    had = [x["cut"] for x in roles.picture_transitions(rough)]
-    for x in roles.picture_transitions(final):
+    had = [x["cut"] for x in roles.all_transitions(rough)]
+    origin = {id(b[j]): rows[0][i] for i, j in paired}
+    for x in roles.all_transitions(final):
         at = to_rough(x["cut"])
         near = next((h for h in had if abs(h - at) <= 12), None)
         if near is None:
             add("transition", at, x["n"])
+            left, right = (origin.get(id(c)) if c else None for c in (x["left"], x["right"]))
+            if left and right and left[0] == right[0] and abs(left[1]["e"] - right[1]["s"]) <= 1:
+                ops[-1]["joint"] = (left[0], left[1]["e"])  # 粗編にも、もともとあった切れ目
         else:
             had.remove(near)
     ops.sort(key=lambda o: (o["at"], o["op"]))

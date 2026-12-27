@@ -43,7 +43,7 @@ METRICS: dict[str, tuple[str, str, str, str]] = {
     "ae_multi": ("ae", "rate", "AEの1つの層で、2種類以上を同時に動かす割合", ""),
     "ae_expression": ("ae", "rate", "AEの層にエクスプレッションを使う割合", ""),
 }
-VERSION = 3  # 数え方を変えたら上げる。古い数は、learn が元の表から数え直す
+VERSION = 4  # 数え方を変えたら上げる。古い数は、learn が元の表から数え直す
 MOVES = {"ADBE Position", "ADBE Position_0", "ADBE Position_1", "ADBE Scale", "ADBE Rotate Z"}
 
 
@@ -70,8 +70,10 @@ def premiere(seq: dict) -> dict:
     shots = roles.shots(seq)
     if len(shots) > 2:
         out["shot_sec"] = dist([(b - a) / fps for a, b, _ in shots])
+    joints = roles.joints(seq)
+    if joints:
         pt = roles.picture_transitions(seq)
-        out["pic_transition"] = rate([f"{seq['name']} {roles.tc(x['cut'], fps)}" for x in pt], max(len(pt), len(shots) - 1))
+        out["pic_transition"] = rate([f"{seq['name']} {roles.tc(x['cut'], fps)}" for x in pt], max(len(pt), len(joints)))
     video = [c for c in pics if c["kind"] == "media" and not roles.is_still(c)]
     still = [c for c in pics if roles.is_still(c)]
     if video:
@@ -82,7 +84,8 @@ def premiere(seq: dict) -> dict:
     low = min((i for i, _ in roles.pictures(seq)), default=0)
     over = [(i, c) for i, c in roles.pictures(seq) if i > low]
     if over:
-        out["pic_fade"] = rate([at(c) for i, c in over if roles.fades_alone(seq, i, c)], len(over))
+        alone = roles.faded_alone(seq)
+        out["pic_fade"] = rate([at(c) for _, c in over if id(c) in alone], len(over))
     if nest:
         out["nest_move"] = rate([at(c) for c in nest if roles.moves(c)], len(nest))
     if still:
@@ -134,13 +137,9 @@ def finishing(rough: dict, final: dict) -> dict:
         out["add_zoom"] = rate(touched("zoom"), d["pictures"])
         out["change_frame"] = rate(touched("transform"), d["pictures"])
         out["add_effect"] = rate(touched("effect"), d["pictures"])
-        joints = [x[1] for x, y in zip(roles.shots(rough), roles.shots(rough)[1:]) if x[1] == y[0]]
+        joints = roles.joints(rough)
         if joints:
-            hit = {}
-            for o in ex("transition"):
-                near = min(joints, key=lambda f: abs(f - o["at"]))
-                if abs(near - o["at"]) <= 12:
-                    hit[near] = o
+            hit = {o["joint"]: o for o in ex("transition") if o.get("joint") in joints}
             out["add_transition"] = rate(at(list(hit.values())), len(joints))
     if final["sec"] >= 5:
         out["add_picture"] = dist([len(ex("insert")) / (final["sec"] / 60)])
